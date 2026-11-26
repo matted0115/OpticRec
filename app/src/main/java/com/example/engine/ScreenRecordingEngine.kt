@@ -903,9 +903,11 @@ class ScreenRecordingEngine(
         val nominalFrameUs = (1_000_000L / actualFps.coerceAtLeast(30))
         var stopDeadlineMs = 0L
 
+        var nextTimeoutUs = VIDEO_DEQUEUE_TIMEOUT_US
+
         while (true) {
             val outIndex = try {
-                codec.dequeueOutputBuffer(bufferInfo, VIDEO_DEQUEUE_TIMEOUT_US)
+                codec.dequeueOutputBuffer(bufferInfo, nextTimeoutUs)
             } catch (e: Exception) {
                 if (isRunning.get()) {
                     Log.e(TAG, "Video dequeue error", e)
@@ -916,6 +918,7 @@ class ScreenRecordingEngine(
 
             when {
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    nextTimeoutUs = VIDEO_DEQUEUE_TIMEOUT_US
                     if (!isRunning.get()) {
                         val now = System.currentTimeMillis()
                         if (stopDeadlineMs == 0L) stopDeadlineMs = now + SHUTDOWN_EOS_DEADLINE_MS
@@ -926,6 +929,7 @@ class ScreenRecordingEngine(
                     }
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    nextTimeoutUs = 0L
                     synchronized(muxerLock) {
                         if (videoTrackIndex == -1) {
                             videoTrackIndex = mediaMuxer?.addTrack(codec.outputFormat) ?: -1
@@ -934,6 +938,7 @@ class ScreenRecordingEngine(
                     }
                 }
                 outIndex >= 0 -> {
+                    nextTimeoutUs = 0L
                     val encodedData = codec.getOutputBuffer(outIndex)
                     val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                     val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0

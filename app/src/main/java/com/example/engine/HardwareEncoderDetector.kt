@@ -679,6 +679,33 @@ object HardwareEncoderDetector {
         return max(direct, swapped).coerceIn(30, 120)
     }
 
+    private fun isAchievableFpsSupported(
+        videoCaps: MediaCodecInfo.VideoCapabilities,
+        w: Int,
+        h: Int,
+        fps: Int
+    ): Boolean {
+        if (!isSizeAndRateSupportedOrientationAgnostic(videoCaps, w, h, fps)) {
+            return false
+        }
+        // Check OEM-benchmarked achievable frame rates if published (prevents picking 90 FPS on 60 FPS VPUs)
+        val directAchievable = runCatching {
+            if (videoCaps.isSizeSupported(w, h)) {
+                videoCaps.getAchievableFrameRatesFor(w, h)?.upper
+            } else null
+        }.getOrNull()
+        val swappedAchievable = runCatching {
+            if (videoCaps.isSizeSupported(h, w)) {
+                videoCaps.getAchievableFrameRatesFor(h, w)?.upper
+            } else null
+        }.getOrNull()
+        val bestAchievable = listOfNotNull(directAchievable, swappedAchievable).maxOrNull()
+        if (bestAchievable != null) {
+            return bestAchievable >= (fps * 0.92)
+        }
+        return true
+    }
+
     private fun resolveEffectiveFps(
         candidate: EncoderCandidate,
         width: Int,
@@ -687,10 +714,21 @@ object HardwareEncoderDetector {
         explicitUserChoice: Boolean,
         displayMaxHz: Int
     ): Int {
-        if (isSizeAndRateSupportedOrientationAgnostic(candidate.videoCaps, width, height, desiredFps)) {
+        // In AUTO mode, NEVER force 90 FPS unless the hardware VPU actually reports sustaining 90 FPS;
+        // forcing 90 FPS onto a 60 FPS VPU stalls the encoder queue and drops every 2nd frame to 45 FPS!
+        if (!explicitUserChoice && desiredFps > 60) {
+            return if (isAchievableFpsSupported(candidate.videoCaps, width, height, desiredFps)) {
+                desiredFps
+            } else {
+                60
+            }
+        }
+        if (isAchievableFpsSupported(candidate.videoCaps, width, height, desiredFps)) {
             return desiredFps
         }
-        if (candidate.isHardware && desiredFps <= 90 && (explicitUserChoice || displayMaxHz >= 90)) {
+        if (explicitUserChoice && candidate.isHardware && desiredFps <= 90 &&
+            isSizeAndRateSupportedOrientationAgnostic(candidate.videoCaps, width, height, desiredFps)
+        ) {
             return desiredFps
         }
         val reportedMax = getMaxReportedFpsOrientationAgnostic(candidate.videoCaps, width, height)
@@ -706,16 +744,18 @@ object HardwareEncoderDetector {
         candidate: EncoderCandidate
     ): Int {
         val pixelsPerSec = width.toDouble() * height.toDouble() * fps.toDouble()
-        val masterBpp = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 0.24 else 0.34
-        val idealMasterBps = (pixelsPerSec * masterBpp).toLong().coerceIn(16_000_000L, 100_000_000L)
+        // Tuned for visually lossless screen recording without CABAC entropy overload on mid-range VPUs
+        val masterBpp = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 0.14 else 0.20
+        val maxCeiling = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 42_000_000L else 56_000_000L
+        val idealMasterBps = (pixelsPerSec * masterBpp).toLong().coerceIn(10_000_000L, maxCeiling)
 
         val codecUpper = candidate.videoCaps.bitrateRange.upper.toLong()
         val codecLower = candidate.videoCaps.bitrateRange.lower.toLong().coerceAtLeast(2_000_000L)
 
-        val effectiveCeiling = if (codecUpper >= 12_000_000L) {
+        val effectiveCeiling = if (codecUpper >= 10_000_000L) {
             min(idealMasterBps, codecUpper)
         } else {
-            idealMasterBps.coerceAtMost(40_000_000L)
+            idealMasterBps.coerceAtMost(32_000_000L)
         }
 
         val targetRaw = (effectiveCeiling * quality.ceilingFraction).toLong()

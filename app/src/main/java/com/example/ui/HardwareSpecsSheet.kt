@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.model.HardwareProfile
 import com.example.model.ResolvedEncoderConfig
@@ -90,7 +91,7 @@ fun HardwareSpecsSheet(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = stringResource(R.string.hw_sheet_subtitle),
+                        text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · ${stringResource(R.string.hw_sheet_subtitle)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -153,7 +154,7 @@ fun HardwareSpecsSheet(
                             isExactNative ->
                                 "1:1 Native Full-Resolution · Full-Range BT.709"
                             resolved.isDownscaledByHardwareLimit ->
-                                "Hardware VPU Max (${resolved.encoderWidth}×${resolved.encoderHeight}) · Display ${profile.nativeWidth}×${profile.nativeHeight}"
+                                "Hardware VPU Max ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight} · Display ${profile.nativeWidth}×${profile.nativeHeight}"
                             else ->
                                 "Scaled Output · Full-Range BT.709"
                         }

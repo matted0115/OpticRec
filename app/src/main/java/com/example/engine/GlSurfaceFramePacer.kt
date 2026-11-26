@@ -177,6 +177,8 @@ internal class GlSurfaceFramePacer(
                 if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                     throw IllegalStateException("eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
                 }
+                // Never VSync-block on offscreen MediaCodec EGLSurface
+                EGL14.eglSwapInterval(eglDisplay, 0)
 
                 // 2. Compile OES shader and create external texture
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
@@ -344,6 +346,8 @@ internal class GlSurfaceFramePacer(
         GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texBuf)
 
         val sessionStartWallNs = SystemClock.elapsedRealtimeNanos()
+        // Use a strictly positive CLOCK_MONOTONIC base so vendor EGL drivers never treat 0L as "auto timestamp"
+        val basePtsNs = System.nanoTime().coerceAtLeast(1_000_000_000L)
         var frameIndex = 0L
         var totalPausedNs = 0L
         var pauseStartedNs = -1L
@@ -396,7 +400,7 @@ internal class GlSurfaceFramePacer(
                 frameIndex = expectedFrameIndex
             }
 
-            val ptsNs = frameIndex * frameIntervalNs
+            val ptsNs = basePtsNs + frameIndex * frameIntervalNs
             GLES20.glUniformMatrix4fv(matrixLoc, 1, false, texMatrix, 0)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
