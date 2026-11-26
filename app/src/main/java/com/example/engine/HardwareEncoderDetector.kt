@@ -343,23 +343,27 @@ object HardwareEncoderDetector {
         val floorH = max(hAlign, (rawH / hAlign) * hAlign)
         attempts += floorW to floorH
 
-        // Also test 16px alignment in case a vendor HAL requires macroblock multiples
-        val mb16W = max(16, (rawW / 16) * 16)
-        val mb16H = max(16, (rawH / 16) * 16)
-        attempts += mb16W to mb16H
+        // Also test floor and ceil 16px alignment in case a vendor HAL requires macroblock multiples
+        val mb16FloorW = max(16, (rawW / 16) * 16)
+        val mb16FloorH = max(16, (rawH / 16) * 16)
+        attempts += mb16FloorW to mb16FloorH
+
+        val mb16CeilW = max(16, ((rawW + 15) / 16) * 16)
+        val mb16CeilH = max(16, ((rawH + 15) / 16) * 16)
+        attempts += mb16CeilW to mb16CeilH
 
         for ((w, h) in attempts) {
             if (isSizeSupportedOrientationAgnostic(candidate.videoCaps, w, h) &&
-                canCodecConfigureSize(candidate.info.name, candidate.mime, w, h)
+                canCodecConfigureSize(candidate, w, h)
             ) {
                 return w to h
             }
         }
 
         // Bypass conservative media_codecs.xml caps (e.g. 1920x1080 XML on 2400x1080 silicon):
-        // probe REAL MediaCodec.configure() directly!
+        // probe REAL MediaCodec.configure() directly with safe clamped bitrate & 30 FPS!
         for ((w, h) in attempts) {
-            if (canCodecConfigureSize(candidate.info.name, candidate.mime, w, h)) {
+            if (canCodecConfigureSize(candidate, w, h)) {
                 Log.i(
                     TAG,
                     "Real probe succeeded beyond XML cap: ${candidate.info.name} supports ${w}x${h}"
@@ -386,8 +390,8 @@ object HardwareEncoderDetector {
         val capLong = max(candidate.videoCaps.supportedWidths.upper, candidate.videoCaps.supportedHeights.upper)
         val capShort = min(candidate.videoCaps.supportedWidths.upper, candidate.videoCaps.supportedHeights.upper)
 
-        // Probe intermediate ceilings (e.g. 2160, 2048, capLong) so we never drop lower than necessary
-        val longEdgeSteps = listOf(2160, 2048, capLong, 1920, 1600, 1280)
+        // Probe intermediate ceilings (e.g. 2304, 2160, 2048, capLong) so we never drop lower than necessary
+        val longEdgeSteps = listOf(2304, 2160, 2048, capLong, 1920, 1600, 1280)
             .filter { it in 640 until rawLong }
             .distinct()
             .sortedDescending()
@@ -396,7 +400,7 @@ object HardwareEncoderDetector {
             val scale = targetLong.toDouble() / rawLong.toDouble()
             val w = max(wAlign, (((rawW * scale).roundToInt()) / wAlign) * wAlign)
             val h = max(hAlign, (((rawH * scale).roundToInt()) / hAlign) * hAlign)
-            if (canCodecConfigureSize(candidate.info.name, candidate.mime, w, h)) {
+            if (canCodecConfigureSize(candidate, w, h)) {
                 return w to h
             }
         }
@@ -411,15 +415,25 @@ object HardwareEncoderDetector {
         return fallbackW to fallbackH
     }
 
+    /**
+     * Probes whether the actual MediaCodec accepts pixel dimensions (w x h).
+     * Uses a conservative bitrate strictly inside videoCaps.bitrateRange and 30 FPS so size probing
+     * NEVER falsely fails due to a bitrate or macroblock-per-second ceiling!
+     */
     private fun canCodecConfigureSize(
-        codecName: String,
-        mime: String,
+        candidate: EncoderCandidate,
         w: Int,
         h: Int
     ): Boolean {
+        val codecName = candidate.info.name
+        val mime = candidate.mime
         if (codecName.isBlank() || w <= 0 || h <= 0) return false
         val key = "$codecName|$mime|${w}x${h}"
         configureSupportCache[key]?.let { return it }
+
+        val minBps = candidate.videoCaps.bitrateRange.lower.coerceAtLeast(1_000_000)
+        val maxBps = candidate.videoCaps.bitrateRange.upper.coerceAtLeast(minBps)
+        val probeBitrate = 8_000_000.coerceIn(minBps, maxBps)
 
         val supported = runCatching {
             val format = MediaFormat.createVideoFormat(mime, w, h).apply {
@@ -427,9 +441,9 @@ object HardwareEncoderDetector {
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                 )
-                setInteger(MediaFormat.KEY_BIT_RATE, 20_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_BIT_RATE, probeBitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
             val codec = MediaCodec.createByCodecName(codecName)
             try {

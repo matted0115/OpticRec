@@ -164,6 +164,7 @@ fun CaptureScreen(
             // Pure AMOLED Open Hero Shutter Stage (no boxy wrapper — floats on true #000000)
             AmoledShutterStage(
                 recordingState = recordingState,
+                hardwareProfile = hardwareProfile,
                 resolvedConfig = resolvedConfig,
                 settings = settings,
                 onStartClick = onStartCaptureClick,
@@ -395,6 +396,7 @@ private fun BatteryProtectionBanner(onClick: () -> Unit) {
 @Composable
 private fun AmoledShutterStage(
     recordingState: RecordingState,
+    hardwareProfile: HardwareProfile,
     resolvedConfig: ResolvedEncoderConfig,
     settings: RecordingSettings,
     onStartClick: () -> Unit,
@@ -567,6 +569,11 @@ private fun AmoledShutterStage(
                 )
             }
             else -> {
+                val isExactNative =
+                    (resolvedConfig.width == hardwareProfile.nativeWidth &&
+                        resolvedConfig.height == hardwareProfile.nativeHeight) ||
+                    (resolvedConfig.width == hardwareProfile.nativeHeight &&
+                        resolvedConfig.height == hardwareProfile.nativeWidth)
                 Text(
                     text = "${resolvedConfig.width} × ${resolvedConfig.height}",
                     style = MaterialTheme.typography.headlineMedium,
@@ -574,7 +581,11 @@ private fun AmoledShutterStage(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "${resolvedConfig.fps} FPS · ${settings.bitrateQuality.label} · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}",
+                    text = if (settings.resolution == ResolutionOption.NATIVE_FULL && !isExactNative) {
+                        "Screen ${hardwareProfile.nativeWidth}×${hardwareProfile.nativeHeight} · HW Max · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}"
+                    } else {
+                        "${resolvedConfig.fps} FPS · ${settings.bitrateQuality.label} · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
