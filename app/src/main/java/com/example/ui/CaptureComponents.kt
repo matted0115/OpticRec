@@ -179,7 +179,11 @@ internal fun <T> SegmentedPillRow(
                 ) {
                     Text(
                         text = labelProvider(item),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = if (options.size >= 4) {
+                            MaterialTheme.typography.labelMedium
+                        } else {
+                            MaterialTheme.typography.labelLarge
+                        },
                         color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

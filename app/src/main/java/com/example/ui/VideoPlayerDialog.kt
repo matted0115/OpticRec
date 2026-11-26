@@ -6,10 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -117,7 +118,7 @@ fun VideoPlayerDialog(
 
     val aspectRatio = remember(video.width, video.height) {
         if (video.width > 0 && video.height > 0) {
-            (video.width.toFloat() / video.height.toFloat()).coerceIn(0.4f, 2.2f)
+            (video.width.toFloat() / video.height.toFloat()).coerceIn(0.35f, 2.6f)
         } else {
             9f / 16f
         }
@@ -189,17 +190,22 @@ fun VideoPlayerDialog(
                 }
             }
 
-            // Video Viewport (tap anywhere to toggle play/pause)
-            Box(
+            // Video Viewport (exact aspect-fit for both Portrait 1400x2400 and Landscape 2400x1400)
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 1f
+                val fittedWidth = if (aspectRatio > containerRatio) maxWidth else maxHeight * aspectRatio
+                val fittedHeight = if (aspectRatio > containerRatio) maxWidth / aspectRatio else maxHeight
+
                 Box(
                     modifier = Modifier
-                        .aspectRatio(aspectRatio, matchHeightConstraintsFirst = true)
+                        .width(fittedWidth)
+                        .height(fittedHeight)
                         .clip(RoundedCornerShape(22.dp))
                         .background(Color.Black)
                         .clickable { togglePlayback() },

@@ -227,7 +227,7 @@ fun CaptureScreen(
                     ControlSectionHeader(
                         icon = Icons.Rounded.AspectRatio,
                         title = stringResource(R.string.label_resolution),
-                        badge = "${resolvedConfig.width}×${resolvedConfig.height} · ${settings.bitrateQuality.label}"
+                        badge = "${resolvedConfig.width}×${resolvedConfig.height} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)}"
                     )
                     SegmentedPillRow(
                         options = ResolutionOption.entries,

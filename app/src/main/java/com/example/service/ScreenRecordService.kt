@@ -194,7 +194,10 @@ class ScreenRecordService : Service() {
                 ?.let { runCatching { FpsOption.valueOf(it) }.getOrNull() }
                 ?: FpsOption.AUTO,
             codecPreference = intent.getStringExtra(EXTRA_CODEC)
-                ?.let { runCatching { CodecPreference.valueOf(it) }.getOrNull() }
+                ?.let { stored ->
+                    if (stored == "AUTO_BEST") CodecPreference.HEVC_H265
+                    else runCatching { CodecPreference.valueOf(stored) }.getOrNull()
+                }
                 ?: CodecPreference.HEVC_H265,
             bitrateQuality = intent.getStringExtra(EXTRA_QUALITY)
                 ?.let { runCatching { BitrateQuality.valueOf(it) }.getOrNull() }
@@ -273,6 +276,9 @@ class ScreenRecordService : Service() {
         try {
             newEngine.start()
             engine = newEngine
+            activeWidth = newEngine.actualWidth
+            activeHeight = newEngine.actualHeight
+            activeFps = newEngine.actualFps
             activeCodecLabel = newEngine.activeCodecLabel
             activeElapsedMs = 0L
             lastTickRealtimeMs = SystemClock.elapsedRealtime()

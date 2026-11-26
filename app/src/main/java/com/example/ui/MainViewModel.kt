@@ -48,7 +48,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<RecordingSettings> = settingsRepo.settingsFlow
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Eagerly,
             initialValue = RecordingSettings()
         )
 
@@ -65,7 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         HardwareEncoderDetector.resolveConfig(appContext, currentSettings)
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = HardwareEncoderDetector.resolveConfig(appContext, RecordingSettings())
     )
 

@@ -49,8 +49,12 @@ class SettingsRepository(private val context: Context) {
             fpsOption = prefs[Keys.FPS_OPTION]?.let {
                 runCatching { FpsOption.valueOf(it) }.getOrNull()
             } ?: FpsOption.AUTO,
-            codecPreference = prefs[Keys.CODEC_PREF]?.let {
-                runCatching { CodecPreference.valueOf(it) }.getOrNull()
+            codecPreference = prefs[Keys.CODEC_PREF]?.let { stored ->
+                if (stored == "AUTO_BEST") {
+                    CodecPreference.HEVC_H265
+                } else {
+                    runCatching { CodecPreference.valueOf(stored) }.getOrNull()
+                }
             } ?: CodecPreference.HEVC_H265,
             bitrateQuality = prefs[Keys.BITRATE_QUALITY]?.let {
                 runCatching { BitrateQuality.valueOf(it) }.getOrNull()

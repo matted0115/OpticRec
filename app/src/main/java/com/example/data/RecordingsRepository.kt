@@ -78,15 +78,28 @@ class RecordingsRepository(private val context: Context) {
                     val size = cursor.getLong(sizeCol)
                     if (size <= 0L) continue
 
+                    var durationMs = cursor.getLong(durCol)
+                    var width = cursor.getInt(widthCol)
+                    var height = cursor.getInt(heightCol)
+
+                    if (durationMs <= 0L || width <= 0 || height <= 0) {
+                        val meta = extractMetaFromUri(uri)
+                        if (durationMs <= 0L) durationMs = meta.first
+                        if (width <= 0 || height <= 0) {
+                            width = meta.second
+                            height = meta.third
+                        }
+                    }
+
                     recordings += RecordedVideo(
                         id = id,
                         uri = uri,
                         displayName = cursor.getString(nameCol) ?: "Recording.mp4",
-                        durationMs = cursor.getLong(durCol),
+                        durationMs = durationMs,
                         sizeBytes = size,
                         dateAddedSec = cursor.getLong(dateCol),
-                        width = cursor.getInt(widthCol),
-                        height = cursor.getInt(heightCol),
+                        width = width,
+                        height = height,
                         mimeType = cursor.getString(mimeCol) ?: "video/mp4"
                     )
                 }
@@ -124,22 +137,41 @@ class RecordingsRepository(private val context: Context) {
             ?: emptyList()
     }
 
-    private fun extractMeta(path: String): Triple<Long, Int, Int> {
+    private fun extractMetaFromUri(uri: Uri): Triple<Long, Int, Int> {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(path)
-            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: 0L
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: 0
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: 0
-            Triple(dur, w, h)
+            retriever.setDataSource(context, uri)
+            readRetrieverMeta(retriever)
         } catch (_: Exception) {
             Triple(0L, 0, 0)
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun extractMeta(path: String): Triple<Long, Int, Int> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            readRetrieverMeta(retriever)
+        } catch (_: Exception) {
+            Triple(0L, 0, 0)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun readRetrieverMeta(retriever: MediaMetadataRetriever): Triple<Long, Int, Int> {
+        val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull() ?: 0L
+        val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull() ?: 0
+        val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull() ?: 0
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            ?.toIntOrNull() ?: 0
+        val (w, h) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
+        return Triple(dur, w, h)
     }
 
     suspend fun loadThumbnail(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {

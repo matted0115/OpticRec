@@ -38,14 +38,19 @@ enum class OrientationOption(val label: String) {
 
 enum class CodecPreference(val label: String, val shortLabel: String) {
     HEVC_H265("H.265 (HEVC)", "H.265 HEVC"),
-    AUTO_BEST("Auto Best HW", "Auto HW"),
     AVC_H264("H.264 (AVC)", "H.264 AVC")
 }
 
-enum class BitrateQuality(val label: String, val bppMultiplier: Double) {
-    ADAPTIVE("Original", 1.0),
-    HIGH("High", 1.25),
-    STUDIO("Master", 1.60)
+/**
+ * Distinct, encoder-aware bitrate tiers that scale cleanly below and up to the
+ * hardware encoder's real bitrate ceiling so every setting produces a visible,
+ * genuine difference in bitrate even at Native resolution and 90 FPS.
+ */
+enum class BitrateQuality(val label: String, val ceilingFraction: Double) {
+    STANDARD("Standard", 0.36),
+    HIGH("High", 0.58),
+    ADAPTIVE("Original", 0.80),
+    STUDIO("Master", 1.00)
 }
 
 enum class CountdownOption(val label: String, val seconds: Int) {
@@ -77,7 +82,11 @@ data class ResolvedEncoderConfig(
     val bitrateBps: Int,
     val supportsVbr: Boolean,
     val preferredProfile: Int?,
-    val maxComplexity: Int?
+    val preferredLevel: Int?,
+    val maxSupportedWidth: Int,
+    val maxSupportedHeight: Int,
+    val widthAlignment: Int,
+    val heightAlignment: Int
 )
 
 data class HardwareProfile(
