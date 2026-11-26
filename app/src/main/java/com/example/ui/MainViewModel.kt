@@ -26,6 +26,7 @@ import com.example.model.ResolvedEncoderConfig
 import com.example.service.RecordingEvent
 import com.example.service.RecordingSessionController
 import com.example.service.ScreenRecordService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -36,8 +37,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -57,13 +60,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val hardwareProfile: StateFlow<HardwareProfile> = _hardwareProfile.asStateFlow()
 
-    // Recomputes automatically on EITHER settings change OR screen rotation/hardware refresh
+    // Recomputes off-main-thread on EITHER settings change OR screen rotation/hardware refresh
     val resolvedConfig: StateFlow<ResolvedEncoderConfig> = combine(
         settings,
         hardwareProfile
     ) { currentSettings, _ ->
         HardwareEncoderDetector.resolveConfig(appContext, currentSettings)
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = HardwareEncoderDetector.resolveConfig(appContext, RecordingSettings())
@@ -101,7 +104,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshHardwareProfile() {
-        _hardwareProfile.value = HardwareEncoderDetector.detectHardwareProfile(appContext)
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.Default) {
+                HardwareEncoderDetector.detectHardwareProfile(appContext)
+            }
+            _hardwareProfile.value = updated
+        }
     }
 
     fun setResolution(option: ResolutionOption) {

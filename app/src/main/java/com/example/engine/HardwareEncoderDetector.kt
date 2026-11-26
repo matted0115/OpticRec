@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -9,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
+import android.util.Log
 import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
@@ -20,6 +22,7 @@ import com.example.model.OrientationOption
 import com.example.model.RecordingSettings
 import com.example.model.ResolutionOption
 import com.example.model.ResolvedEncoderConfig
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -27,17 +30,17 @@ import kotlin.math.roundToInt
 /**
  * Probes true physical display metrics (via DisplayManager, safe from both Activity and Service),
  * panel refresh rates, arm64-v8a CPU architecture, battery optimization state, and hardware
- * H.265 (HEVC) / H.264 (AVC) encoders using orientation-agnostic capability matching.
+ * H.265 (HEVC) / H.264 (AVC) encoders using REAL MediaCodec.configure() capability verification.
  *
- * Key guarantees:
- * - Never downscales portrait native resolutions (e.g. 1400x2400 or 1080x2400) just because a
- *   hardware codec's VideoCapabilities XML declares landscape bounds (e.g. 3840x2160 or 2560x1440).
- * - Never falls back to low-resolution software encoders (such as 512x512 c2.android.hevc.encoder)
- *   or .secure encoders when a real hardware encoder is available.
- * - Bitrate quality tiers ALWAYS scale cleanly across the encoder's real usable bitrate range so
- *   Standard / High / Original / Master always produce distinct, genuinely applied bitrates.
+ * Why real configure() probing matters:
+ * Many Android 14/15 phones (including Samsung One UI 7 20:9 displays like 1080x2400 or 1400x2400)
+ * declare a conservative 16:9 "1920x1080" upper bound in media_codecs.xml even though the hardware
+ * encoder silicon natively encodes full 2400px tall/wide frames. Probing actual MediaCodec.configure()
+ * (cached per codec+size) prevents false shrinking to 864x1920 / 1920x864!
  */
 object HardwareEncoderDetector {
+
+    private const val TAG = "OpticRecDetector"
 
     private data class EncoderCandidate(
         val info: MediaCodecInfo,
@@ -55,6 +58,8 @@ object HardwareEncoderDetector {
 
     @Volatile
     private var cachedEncodersByMime: Map<String, List<EncoderCandidate>>? = null
+
+    private val configureSupportCache = ConcurrentHashMap<String, Boolean>()
 
     fun getAvailableStorageBytes(): Long {
         return runCatching {
@@ -86,8 +91,7 @@ object HardwareEncoderDetector {
             ?: bestAvc
 
         val encoderMaxFps = bestPrimary?.let { candidate ->
-            val (w, h) = alignDimensionsOrientationAgnostic(nativeW, nativeH, candidate.videoCaps)
-            getMaxReportedFpsOrientationAgnostic(candidate.videoCaps, w, h)
+            getMaxReportedFpsOrientationAgnostic(candidate.videoCaps, nativeW, nativeH)
         } ?: 60
 
         val maxFps = max(encoderMaxFps, maxHz.coerceAtMost(90)).coerceIn(30, 120)
@@ -161,7 +165,7 @@ object HardwareEncoderDetector {
             )
         }
 
-        val chosen = selectBestCandidate(
+        val (chosen, resolvedSize) = selectCandidateAndExactSize(
             orderedMimes = orderedMimes,
             rawW = targetRawW,
             rawH = targetRawH,
@@ -169,11 +173,7 @@ object HardwareEncoderDetector {
         )
 
         if (chosen != null) {
-            val (alignedW, alignedH) = alignDimensionsOrientationAgnostic(
-                rawW = targetRawW,
-                rawH = targetRawH,
-                videoCaps = chosen.videoCaps
-            )
+            val (alignedW, alignedH) = resolvedSize
             val effectiveFps = resolveEffectiveFps(
                 candidate = chosen,
                 width = alignedW,
@@ -212,8 +212,8 @@ object HardwareEncoderDetector {
                 supportsVbr = supportsVbr,
                 preferredProfile = profile,
                 preferredLevel = level,
-                maxSupportedWidth = chosen.videoCaps.supportedWidths.upper,
-                maxSupportedHeight = chosen.videoCaps.supportedHeights.upper,
+                maxSupportedWidth = max(chosen.videoCaps.supportedWidths.upper, alignedW),
+                maxSupportedHeight = max(chosen.videoCaps.supportedHeights.upper, alignedH),
                 widthAlignment = max(2, chosen.videoCaps.widthAlignment),
                 heightAlignment = max(2, chosen.videoCaps.heightAlignment)
             )
@@ -262,58 +262,186 @@ object HardwareEncoderDetector {
     }
 
     /**
-     * Strictly prioritizes the primary full-resolution HARDWARE encoder for the requested codec.
-     * NEVER downgrades to a low-resolution software encoder (e.g. 512x512 c2.android.hevc.encoder)
-     * just because that tiny codec claims a higher FPS at 230x510!
+     * Selects the best hardware encoder AND verifies exact native resolution via real
+     * MediaCodec.configure() probing — never trusting a conservative 1920x1080 XML cap
+     * when the actual hardware encoder accepts full 1080x2400 / 1400x2400!
      */
-    private fun selectBestCandidate(
+    private fun selectCandidateAndExactSize(
         orderedMimes: List<String>,
         rawW: Int,
         rawH: Int,
         desiredFps: Int
-    ): EncoderCandidate? {
-        val targetLong = max(rawW, rawH)
-        val targetShort = min(rawW, rawH)
-
-        // Pass 1: Preferred MIME first, then fallback MIME — Hardware encoders that fit full resolution
-        for (mime in orderedMimes) {
-            val hwEncoders = findVideoEncoders(mime).filter { it.isHardware }
-            if (hwEncoders.isEmpty()) continue
-
-            // 1a. Hardware encoder that supports exact resolution (in either orientation) AND desired FPS
-            val exactSizeAndFps = hwEncoders.firstOrNull { c ->
-                fitsTargetResolution(c, targetLong, targetShort) &&
-                    isSizeAndRateSupportedOrientationAgnostic(c.videoCaps, rawW, rawH, desiredFps)
-            }
-            if (exactSizeAndFps != null) return exactSizeAndFps
-
-            // 1b. Hardware encoder that supports exact resolution (even if XML conservatively lists 60 FPS)
-            val exactSize = hwEncoders.firstOrNull { c ->
-                fitsTargetResolution(c, targetLong, targetShort)
-            }
-            if (exactSize != null) return exactSize
-
-            // 1c. Highest-capacity hardware encoder for this MIME
-            return hwEncoders.first()
+    ): Pair<EncoderCandidate?, Pair<Int, Int>> {
+        val hwByMime = orderedMimes.map { mime ->
+            mime to findVideoEncoders(mime).filter { it.isHardware }
         }
 
-        // Pass 2: Software fallback ONLY if the device has literally zero hardware encoders
+        // Pass 1: Preferred MIME first — find a hardware encoder that genuinely accepts exact/aligned native size
+        for ((_, hwEncoders) in hwByMime) {
+            for (candidate in hwEncoders) {
+                val nativeSize = probeNativeSizeOnCodec(candidate, rawW, rawH)
+                if (nativeSize != null) {
+                    return candidate to nativeSize
+                }
+            }
+        }
+
+        // Pass 2: If every hardware encoder genuinely rejected rawW x rawH in MediaCodec.configure(),
+        // find the largest working aspect-preserving resolution on the preferred hardware encoder
+        val primaryHw = hwByMime.firstOrNull { it.second.isNotEmpty() }?.second?.firstOrNull()
+        if (primaryHw != null) {
+            val largestWorking = probeLargestWorkingSize(primaryHw, rawW, rawH)
+            return primaryHw to largestWorking
+        }
+
+        // Pass 3: Software fallback ONLY if the device literally has zero hardware encoders
         for (mime in orderedMimes) {
             val swEncoders = findVideoEncoders(mime)
-            val capable = swEncoders.firstOrNull { fitsTargetResolution(it, targetLong, targetShort) }
-            if (capable != null) return capable
-            if (swEncoders.isNotEmpty()) return swEncoders.first()
+            for (candidate in swEncoders) {
+                val nativeSize = probeNativeSizeOnCodec(candidate, rawW, rawH)
+                if (nativeSize != null) {
+                    return candidate to nativeSize
+                }
+            }
+            val firstSw = swEncoders.firstOrNull()
+            if (firstSw != null) {
+                return firstSw to probeLargestWorkingSize(firstSw, rawW, rawH)
+            }
+        }
+
+        val evenW = max(320, (rawW / 2) * 2)
+        val evenH = max(320, (rawH / 2) * 2)
+        return null to (evenW to evenH)
+    }
+
+    /**
+     * Tests whether [candidate] actually accepts full native (rawW x rawH) without downscaling:
+     * 1. Exact even pixels (e.g. 1080x2400 or 1400x2400) — first via VideoCapabilities, then real configure() probe!
+     * 2. Minimal codec-alignment pixels (e.g. 16px-aligned if silicon requires macroblock alignment).
+     * Returns null ONLY if real MediaCodec.configure() genuinely throws for full native size.
+     */
+    private fun probeNativeSizeOnCodec(
+        candidate: EncoderCandidate,
+        rawW: Int,
+        rawH: Int
+    ): Pair<Int, Int>? {
+        val exactEvenW = max(2, (rawW / 2) * 2)
+        val exactEvenH = max(2, (rawH / 2) * 2)
+
+        val wAlign = max(2, candidate.videoCaps.widthAlignment)
+        val hAlign = max(2, candidate.videoCaps.heightAlignment)
+
+        // Candidate sizes to test in order (exact 1:1 first, then minimal alignment)
+        val attempts = linkedSetOf<Pair<Int, Int>>()
+        attempts += exactEvenW to exactEvenH
+
+        val nearW = max(wAlign, ((rawW + wAlign / 2) / wAlign) * wAlign)
+        val nearH = max(hAlign, ((rawH + hAlign / 2) / hAlign) * hAlign)
+        attempts += nearW to nearH
+
+        val floorW = max(wAlign, (rawW / wAlign) * wAlign)
+        val floorH = max(hAlign, (rawH / hAlign) * hAlign)
+        attempts += floorW to floorH
+
+        // Also test 16px alignment in case a vendor HAL requires macroblock multiples
+        val mb16W = max(16, (rawW / 16) * 16)
+        val mb16H = max(16, (rawH / 16) * 16)
+        attempts += mb16W to mb16H
+
+        for ((w, h) in attempts) {
+            if (isSizeSupportedOrientationAgnostic(candidate.videoCaps, w, h) &&
+                canCodecConfigureSize(candidate.info.name, candidate.mime, w, h)
+            ) {
+                return w to h
+            }
+        }
+
+        // Bypass conservative media_codecs.xml caps (e.g. 1920x1080 XML on 2400x1080 silicon):
+        // probe REAL MediaCodec.configure() directly!
+        for ((w, h) in attempts) {
+            if (canCodecConfigureSize(candidate.info.name, candidate.mime, w, h)) {
+                Log.i(
+                    TAG,
+                    "Real probe succeeded beyond XML cap: ${candidate.info.name} supports ${w}x${h}"
+                )
+                return w to h
+            }
         }
 
         return null
     }
 
-    private fun fitsTargetResolution(
+    /**
+     * Only reached if the hardware silicon genuinely throws in MediaCodec.configure() at full native
+     * resolution. Probes descending high-resolution steps before falling back to VideoCapabilities cap.
+     */
+    private fun probeLargestWorkingSize(
         candidate: EncoderCandidate,
-        targetLong: Int,
-        targetShort: Int
+        rawW: Int,
+        rawH: Int
+    ): Pair<Int, Int> {
+        val wAlign = max(2, candidate.videoCaps.widthAlignment)
+        val hAlign = max(2, candidate.videoCaps.heightAlignment)
+        val rawLong = max(rawW, rawH)
+        val capLong = max(candidate.videoCaps.supportedWidths.upper, candidate.videoCaps.supportedHeights.upper)
+        val capShort = min(candidate.videoCaps.supportedWidths.upper, candidate.videoCaps.supportedHeights.upper)
+
+        // Probe intermediate ceilings (e.g. 2160, 2048, capLong) so we never drop lower than necessary
+        val longEdgeSteps = listOf(2160, 2048, capLong, 1920, 1600, 1280)
+            .filter { it in 640 until rawLong }
+            .distinct()
+            .sortedDescending()
+
+        for (targetLong in longEdgeSteps) {
+            val scale = targetLong.toDouble() / rawLong.toDouble()
+            val w = max(wAlign, (((rawW * scale).roundToInt()) / wAlign) * wAlign)
+            val h = max(hAlign, (((rawH * scale).roundToInt()) / hAlign) * hAlign)
+            if (canCodecConfigureSize(candidate.info.name, candidate.mime, w, h)) {
+                return w to h
+            }
+        }
+
+        var scale = 1.0
+        val rawShort = min(rawW, rawH)
+        if (rawLong > capLong) scale = min(scale, capLong.toDouble() / rawLong.toDouble())
+        if (rawShort > capShort) scale = min(scale, capShort.toDouble() / rawShort.toDouble())
+
+        val fallbackW = max(wAlign, (((rawW * scale).roundToInt()) / wAlign) * wAlign)
+        val fallbackH = max(hAlign, (((rawH * scale).roundToInt()) / hAlign) * hAlign)
+        return fallbackW to fallbackH
+    }
+
+    private fun canCodecConfigureSize(
+        codecName: String,
+        mime: String,
+        w: Int,
+        h: Int
     ): Boolean {
-        return candidate.maxLongEdge >= targetLong && candidate.maxShortEdge >= targetShort
+        if (codecName.isBlank() || w <= 0 || h <= 0) return false
+        val key = "$codecName|$mime|${w}x${h}"
+        configureSupportCache[key]?.let { return it }
+
+        val supported = runCatching {
+            val format = MediaFormat.createVideoFormat(mime, w, h).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, 20_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            val codec = MediaCodec.createByCodecName(codecName)
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                true
+            } finally {
+                runCatching { codec.release() }
+            }
+        }.getOrDefault(false)
+
+        configureSupportCache[key] = supported
+        return supported
     }
 
     private fun findVideoEncoders(mime: String): List<EncoderCandidate> {
@@ -328,7 +456,6 @@ object HardwareEncoderDetector {
 
         for (info in codecList.codecInfos) {
             if (!info.isEncoder) continue
-            // Never pick DRM/secure encoders for screen recording
             if (info.name.contains(".secure", ignoreCase = true)) continue
 
             for (targetMime in targetMimes) {
@@ -371,7 +498,6 @@ object HardwareEncoderDetector {
         }
 
         val sortedMap = grouped.mapValues { (_, list) ->
-            // Prioritize Hardware -> Highest resolution capacity -> Vendor -> Codec2 (c2.*)
             list.sortedWith(
                 compareByDescending<EncoderCandidate> { it.isHardware }
                     .thenByDescending { it.maxPixelArea }
@@ -437,58 +563,6 @@ object HardwareEncoderDetector {
         return max(direct, swapped).coerceIn(30, 120)
     }
 
-    /**
-     * Aligns target dimensions to the encoder's real alignment while checking BOTH (W, H) and
-     * (H, W) against VideoCapabilities. This preserves exact 1:1 native portrait dimensions
-     * (e.g. 1400x2400 or 1080x2400) instead of falsely shrinking them to 864x1920!
-     */
-    private fun alignDimensionsOrientationAgnostic(
-        rawW: Int,
-        rawH: Int,
-        videoCaps: MediaCodecInfo.VideoCapabilities
-    ): Pair<Int, Int> {
-        val wAlign = max(2, videoCaps.widthAlignment)
-        val hAlign = max(2, videoCaps.heightAlignment)
-
-        // 1. Exact 1:1 native pixels (zero resampling blur)
-        if (rawW % wAlign == 0 && rawH % hAlign == 0 &&
-            isSizeSupportedOrientationAgnostic(videoCaps, rawW, rawH)
-        ) {
-            return rawW to rawH
-        }
-
-        // 2. Nearest codec-aligned dimensions (minimal delta, typically 0-8px)
-        val nearestW = max(wAlign, ((rawW + wAlign / 2) / wAlign) * wAlign)
-        val nearestH = max(hAlign, ((rawH + hAlign / 2) / hAlign) * hAlign)
-        if (isSizeSupportedOrientationAgnostic(videoCaps, nearestW, nearestH)) {
-            return nearestW to nearestH
-        }
-
-        val floorW = max(wAlign, (rawW / wAlign) * wAlign)
-        val floorH = max(hAlign, (rawH / hAlign) * hAlign)
-        if (isSizeSupportedOrientationAgnostic(videoCaps, floorW, floorH)) {
-            return floorW to floorH
-        }
-
-        // 3. Only scale down if dimensions genuinely exceed the hardware silicon's max long/short edge
-        val capLong = max(videoCaps.supportedWidths.upper, videoCaps.supportedHeights.upper)
-        val capShort = min(videoCaps.supportedWidths.upper, videoCaps.supportedHeights.upper)
-        val rawLong = max(rawW, rawH)
-        val rawShort = min(rawW, rawH)
-
-        var scale = 1.0
-        if (rawLong > capLong) {
-            scale = min(scale, capLong.toDouble() / rawLong.toDouble())
-        }
-        if (rawShort > capShort) {
-            scale = min(scale, capShort.toDouble() / rawShort.toDouble())
-        }
-
-        val scaledW = max(wAlign, (((rawW * scale).roundToInt()) / wAlign) * wAlign)
-        val scaledH = max(hAlign, (((rawH * scale).roundToInt()) / hAlign) * hAlign)
-        return scaledW to scaledH
-    }
-
     private fun resolveEffectiveFps(
         candidate: EncoderCandidate,
         width: Int,
@@ -500,10 +574,6 @@ object HardwareEncoderDetector {
         if (isSizeAndRateSupportedOrientationAgnostic(candidate.videoCaps, width, height, desiredFps)) {
             return desiredFps
         }
-        // Many Samsung / MediaTek / Snapdragon devices support 90 FPS recording in hardware
-        // even when media_codecs_performance.xml conservatively reports 60 FPS at native size.
-        // Honor explicit 90 FPS (or Auto on a >=90 Hz panel) on capable hardware encoders;
-        // ScreenRecordingEngine will transparently fall back to 60 FPS if configure() rejects it.
         if (candidate.isHardware && desiredFps <= 90 && (explicitUserChoice || displayMaxHz >= 90)) {
             return desiredFps
         }
@@ -511,11 +581,6 @@ object HardwareEncoderDetector {
         return desiredFps.coerceIn(30, max(60, reportedMax))
     }
 
-    /**
-     * Computes a genuinely distinct bitrate for every BitrateQuality tier (Standard / High /
-     * Original / Master) relative to the encoder's real usable ceiling at (width, height, fps).
-     * Never collapses multiple quality tiers onto the same clamped number!
-     */
     private fun calculateDistinctBitrate(
         width: Int,
         height: Int,
@@ -531,7 +596,6 @@ object HardwareEncoderDetector {
         val codecUpper = candidate.videoCaps.bitrateRange.upper.toLong()
         val codecLower = candidate.videoCaps.bitrateRange.lower.toLong().coerceAtLeast(2_000_000L)
 
-        // Use the hardware encoder's real ceiling, ensuring all 4 tiers stay cleanly separated below it
         val effectiveCeiling = if (codecUpper >= 12_000_000L) {
             min(idealMasterBps, codecUpper)
         } else {
@@ -548,10 +612,6 @@ object HardwareEncoderDetector {
         return (halfMbpsSteps * 500_000L).toInt()
     }
 
-    /**
-     * Pairs profile WITH its highest matching level advertised by the codec.
-     * Passing KEY_PROFILE without KEY_LEVEL causes configure() rejections on many Exynos/QTI HALs.
-     */
     private fun pickPreferredProfileAndLevel(
         mime: String,
         caps: MediaCodecInfo.CodecCapabilities
@@ -590,11 +650,6 @@ object HardwareEncoderDetector {
         return (nativeWidth * scale).roundToInt() to (nativeHeight * scale).roundToInt()
     }
 
-    /**
-     * Reads true physical display resolution and density via DisplayManager, which works reliably
-     * from BOTH Activity and Service/Application contexts on Android 11–16 (no Service crash,
-     * no split-screen/cutout shrinking, exact 1400x2400 / 2400x1400 physical pixels).
-     */
     private fun getNativeDisplayMetrics(context: Context): Triple<Int, Int, Int> {
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)

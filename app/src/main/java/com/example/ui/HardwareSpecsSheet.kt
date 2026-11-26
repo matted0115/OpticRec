@@ -138,12 +138,12 @@ fun HardwareSpecsSheet(
                         (resolved.width == profile.nativeHeight && resolved.height == profile.nativeWidth)
                     SpecRow(
                         icon = Icons.Rounded.Smartphone,
-                        label = "Capture Resolution",
+                        label = "Display & Capture",
                         value = "${resolved.width} × ${resolved.height}",
                         detail = if (isExactNative) {
-                            "1:1 Native Pixel Match · ${profile.densityDpi} DPI · Full-Range BT.709"
+                            "Screen ${profile.nativeWidth}×${profile.nativeHeight} (1:1 Native) · ${profile.densityDpi} DPI · Full-Range BT.709"
                         } else {
-                            "Native ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · Full-Range BT.709"
+                            "Screen ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · Full-Range BT.709"
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
