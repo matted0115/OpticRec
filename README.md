@@ -4,7 +4,7 @@ True AMOLED pixel-black (`#000000`), full-resolution **H.265 (HEVC)** screen rec
 
 ## Automatic GitHub APK Builds
 
-Every push to `main` / `master`, pull request, manual dispatch, or `v*` tag automatically builds an **`arm64-v8a`** APK via `.github/workflows/build-apk.yml` using modern Node 24 actions (`actions/checkout@v5`, `actions/setup-java@v5`, `gradle/actions/setup-gradle@v4`, `actions/upload-artifact@v4`).
+Every push to `main` / `master`, pull request, manual dispatch, or `v*` tag automatically builds an **`arm64-v8a`** APK via `.github/workflows/build-apk.yml` using modern Node 24 actions (`actions/checkout@v5`, `actions/setup-java@v5`, `gradle/actions/setup-gradle@v6`, `actions/upload-artifact@v4`).
 
 1. Push this repository to GitHub.
 2. Open the **Actions** tab → select the latest **Build OpticRec APK** run.
@@ -12,6 +12,6 @@ Every push to `main` / `master`, pull request, manual dispatch, or `v*` tag auto
 
 ## Seamless In-Place Updates (No Uninstall Required)
 
-- **Persistent Signing Certificate**: GitHub Actions decodes `debug.keystore.base64` on every run so every APK carries the exact same signature.
+- **Persistent Signing Certificate**: GitHub Actions decodes `.github/signing/opticrec-debug.b64` (or an optional `DEBUG_KEYSTORE_BASE64` GitHub Secret) on every run so every APK carries the exact same signature.
 - **Stable Application ID**: `com.aistudio.opticrec.vxkqzm` never changes.
 - **Monotonic Version Code**: Every run increments `versionCode` (`100 + GITHUB_RUN_NUMBER`).
