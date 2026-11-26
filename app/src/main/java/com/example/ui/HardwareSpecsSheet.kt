@@ -138,20 +138,32 @@ fun HardwareSpecsSheet(
                         (resolved.width == profile.nativeHeight && resolved.height == profile.nativeWidth)
                     SpecRow(
                         icon = Icons.Rounded.Smartphone,
-                        label = "Display & Capture",
+                        label = "Phone Display",
+                        value = "${profile.nativeWidth} × ${profile.nativeHeight}",
+                        detail = "${profile.densityDpi} DPI · Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz)"
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    SpecRow(
+                        icon = Icons.Rounded.DeveloperBoard,
+                        label = "Capture Output",
                         value = "${resolved.width} × ${resolved.height}",
-                        detail = if (isExactNative) {
-                            "Screen ${profile.nativeWidth}×${profile.nativeHeight} (1:1 Native) · ${profile.densityDpi} DPI · Full-Range BT.709"
-                        } else {
-                            "Screen ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · Full-Range BT.709"
+                        detail = when {
+                            isExactNative && resolved.rotationDegrees == 90 ->
+                                "1:1 Native via GPU 90° Rotation (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709"
+                            isExactNative ->
+                                "1:1 Native Full-Resolution · Full-Range BT.709"
+                            resolved.isDownscaledByHardwareLimit ->
+                                "Hardware VPU Max (${resolved.encoderWidth}×${resolved.encoderHeight}) · Display ${profile.nativeWidth}×${profile.nativeHeight}"
+                            else ->
+                                "Scaled Output · Full-Range BT.709"
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Speed,
                         label = "Frame Rate & Bitrate",
-                        value = "${resolved.fps} FPS · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
-                        detail = "Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz) · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
+                        value = "${resolved.fps} FPS CFR · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
+                        detail = "Zero-Copy GPU EGL Frame Pacer · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
@@ -160,13 +172,6 @@ fun HardwareSpecsSheet(
                         value = if (profile.isArm64V8a) "ARM64-V8A EXCLUSIVE" else profile.cpuAbi.uppercase(),
                         detail = "${profile.deviceModel} · ${profile.androidVersionLabel}",
                         valueColor = if (profile.isArm64V8a) StudioEmerald else MaterialTheme.colorScheme.onSurface
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
-                    SpecRow(
-                        icon = Icons.Rounded.DeveloperBoard,
-                        label = "Capture Pipeline",
-                        value = "Zero-Copy Surface",
-                        detail = "1:1 GPU VirtualDisplay → Hardware HEVC · WakeLock Protected"
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(

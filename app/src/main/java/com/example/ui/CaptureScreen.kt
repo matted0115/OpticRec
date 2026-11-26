@@ -581,16 +581,22 @@ private fun AmoledShutterStage(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (settings.resolution == ResolutionOption.NATIVE_FULL && !isExactNative) {
-                        "Screen ${hardwareProfile.nativeWidth}×${hardwareProfile.nativeHeight} · HW Max · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}"
-                    } else {
-                        "${resolvedConfig.fps} FPS · ${settings.bitrateQuality.label} · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}"
-                    },
+                    text = "${resolvedConfig.fps} FPS CFR · ${settings.bitrateQuality.label} · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (settings.resolution == ResolutionOption.NATIVE_FULL && !isExactNative) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "Display ${hardwareProfile.nativeWidth}×${hardwareProfile.nativeHeight} · HW Encoder Max",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

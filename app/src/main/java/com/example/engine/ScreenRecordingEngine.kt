@@ -81,7 +81,7 @@ class ScreenRecordingEngine(
 
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
-    private val awaitKeyFrameAfterResume = AtomicBoolean(false)
+    private val awaitKeyFrame = AtomicBoolean(true)
     private val resumeOffsetPending = AtomicBoolean(false)
     private val bytesWritten = AtomicLong(0L)
     private val audioLevelBits = AtomicInteger(0)
@@ -101,6 +101,8 @@ class ScreenRecordingEngine(
     private var videoEncoder: MediaCodec? = null
     private var audioEncoder: MediaCodec? = null
     private var inputSurface: Surface? = null
+    private var glPacer: GlSurfaceFramePacer? = null
+    @Volatile private var usingGlPacer = false
     private var virtualDisplay: VirtualDisplay? = null
 
     private var internalAudioRecord: AudioRecord? = null
@@ -137,6 +139,9 @@ class ScreenRecordingEngine(
         private set
     var actualHeight: Int = encoderConfig.height
         private set
+    private var actualEncoderWidth: Int = encoderConfig.encoderWidth
+    private var actualEncoderHeight: Int = encoderConfig.encoderHeight
+    private var actualRotationDegrees: Int = encoderConfig.rotationDegrees
     var actualFps: Int = encoderConfig.fps
         private set
     var actualBitrateBps: Int = encoderConfig.bitrateBps
@@ -155,6 +160,10 @@ class ScreenRecordingEngine(
         try {
             setupOutputMuxer()
             setupVideoEncoder()
+            if (actualRotationDegrees != 0) {
+                runCatching { mediaMuxer?.setOrientationHint(actualRotationDegrees) }
+            }
+
             val audioReady = setupAudioPipeline()
             expectAudioTrack = audioReady
 
@@ -172,13 +181,38 @@ class ScreenRecordingEngine(
             projectionCallback = callback
             mediaProjection.registerCallback(callback, Handler(Looper.getMainLooper()))
 
+            val codecSurface = inputSurface
+                ?: throw IllegalStateException("Video encoder input surface missing")
+
+            // Start zero-copy GPU CFR frame pacer (guarantees locked 60/90 FPS + optional 90° GPU rotation)
+            val vdTargetSurface: Surface = runCatching {
+                val pacer = GlSurfaceFramePacer(
+                    codecInputSurface = codecSurface,
+                    captureWidth = actualWidth,
+                    captureHeight = actualHeight,
+                    encoderWidth = actualEncoderWidth,
+                    encoderHeight = actualEncoderHeight,
+                    targetFps = actualFps,
+                    rotationDegrees = actualRotationDegrees
+                )
+                val surface = pacer.start()
+                glPacer = pacer
+                usingGlPacer = true
+                surface
+            }.onFailure { err ->
+                Log.w(TAG, "GL CFR pacer unavailable, falling back to direct surface: ${err.message}")
+                usingGlPacer = false
+            }.getOrElse {
+                codecSurface
+            }
+
             virtualDisplay = mediaProjection.createVirtualDisplay(
                 "OpticRecDisplay",
                 actualWidth,
                 actualHeight,
                 encoderConfig.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                inputSurface,
+                vdTargetSurface,
                 null,
                 null
             )
@@ -194,6 +228,7 @@ class ScreenRecordingEngine(
     fun pause() {
         if (!isRunning.get()) return
         if (isPaused.compareAndSet(false, true)) {
+            glPacer?.setPaused(true)
             audioLevelBits.set(0f.toRawBits())
             synchronized(micRingLock) {
                 micReadPos = 0
@@ -206,14 +241,21 @@ class ScreenRecordingEngine(
     fun resume() {
         if (!isRunning.get()) return
         if (isPaused.compareAndSet(true, false)) {
-            awaitKeyFrameAfterResume.set(true)
-            resumeOffsetPending.set(true)
-            runCatching {
-                val params = Bundle().apply {
-                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                }
-                videoEncoder?.setParameters(params)
+            awaitKeyFrame.set(true)
+            if (!usingGlPacer) {
+                resumeOffsetPending.set(true)
             }
+            glPacer?.setPaused(false)
+            requestVideoKeyFrame()
+        }
+    }
+
+    private fun requestVideoKeyFrame() {
+        runCatching {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            videoEncoder?.setParameters(params)
         }
     }
 
@@ -224,6 +266,10 @@ class ScreenRecordingEngine(
 
         isPaused.set(false)
         audioLevelBits.set(0f.toRawBits())
+
+        // Stop GL pacer BEFORE signaling EOS so no swapBuffers races with EOS
+        runCatching { glPacer?.stop() }
+        glPacer = null
 
         runCatching { videoEncoder?.signalEndOfInputStream() }
         runCatching { internalAudioRecord?.stop() }
@@ -346,16 +392,16 @@ class ScreenRecordingEngine(
 
     /**
      * Surgical progressive codec configuration for sustained true 60/90 FPS:
-     * 1. Full Mastering (exact WxH, requested FPS, requested Bitrate, VBR, Full-Range BT.709, Profile+Level, OperatingRate+Priority)
-     * 2. High-FPS BT.709 (drops Profile+FullRange, KEEPS OperatingRate+Priority+VBR so DSP stays at full 60/90 FPS clock!)
-     * 3. High-FPS Core (exact WxH, requested FPS, requested Bitrate, OperatingRate+Priority, no VBR/Color hints)
-     * 4. Surface-Paced Core (exact WxH, requested Bitrate, no OperatingRate if vendor HAL rejects it; keeps 1/fps repeat cadence)
-     * 5. Surface-Paced 30-hint / 60-hint (keeps exact WxH and full Surface 60/90 FPS cadence if HAL checks W*H*KEY_FRAME_RATE ceiling)
-     * 6. Strict-Bounds Fallback & System MIME Fallback
+     * 1. Full Mastering (exact encoderWxH, requested FPS, Bitrate, VBR, Full-Range BT.709, Profile+Level, Realtime Clock, 0 B-frames)
+     * 2. High-FPS BT.709 (drops Profile+FullRange, KEEPS OperatingRate+Priority+VBR+0 B-frames)
+     * 3. High-FPS Core (drops Color metadata if HAL dislikes it, KEEPS OperatingRate+Priority)
+     * 4. Core without OperatingRate (if vendor HAL rejects KEY_OPERATING_RATE)
+     * 5. Clean FPS step-down (90 -> 60 if HAL strictly rejects 90)
+     * 6. Strict-Bounds & System MIME fallback
      */
     private fun setupVideoEncoder() {
-        val w = encoderConfig.width
-        val h = encoderConfig.height
+        val encW = actualEncoderWidth
+        val encH = actualEncoderHeight
         val fps = encoderConfig.fps
         val bitrate = encoderConfig.bitrateBps
         val mime = encoderConfig.mimeType
@@ -364,99 +410,124 @@ class ScreenRecordingEngine(
 
         // Tier 1: Full Mastering on selected hardware codec
         configured = tryConfigureNamed(
-            w = w, h = h, formatFps = fps, surfaceCadenceFps = fps, bitrate = bitrate,
-            includeProfile = true, fullRangeColor = true, includeRealtimeClock = true, includeVbr = true
+            w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+            includeProfile = true, includeColorMeta = true, fullRangeColor = true,
+            includeRealtimeClock = true, includeVbr = true, disableBFrames = true
         )
 
-        // Tier 2: Standard BT.709 + VBR + Realtime Clock (preserves KEY_OPERATING_RATE & KEY_PRIORITY=0!)
+        // Tier 2: Standard BT.709 + VBR + Realtime Clock + 0 B-frames
         if (configured == null) {
             configured = tryConfigureNamed(
-                w = w, h = h, formatFps = fps, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = true, includeVbr = true
+                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = true, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
             )
         }
 
-        // Tier 3: Minimal core format + Realtime Clock (keeps EXACT resolution, FPS, and user's requested bitrate)
+        // Tier 3: Minimal core format + Realtime Clock (drops Color metadata & Profile)
         if (configured == null) {
             configured = tryConfigureNamed(
-                w = w, h = h, formatFps = fps, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = true, includeVbr = false
+                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
+            ) ?: tryConfigureNamed(
+                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = false, disableBFrames = false
             )
         }
 
         // Tier 4: Without KEY_OPERATING_RATE in case vendor HAL rejects operating-rate hint
         if (configured == null) {
             configured = tryConfigureNamed(
-                w = w, h = h, formatFps = fps, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = false, includeVbr = true
+                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = false, includeVbr = true, disableBFrames = false
             ) ?: tryConfigureNamed(
-                w = w, h = h, formatFps = fps, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = false, includeVbr = false
+                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
             )
         }
 
-        // Tier 5: If vendor HAL strictly rejects KEY_FRAME_RATE=90 (or 60 at 2400px) in configure(),
-        // step format rate-control hint cleanly while preserving EXACT resolution and full Surface cadence!
+        // Tier 5: If vendor HAL strictly rejects KEY_FRAME_RATE=90 in configure(), step cleanly to 60 FPS
         if (configured == null && fps > 60) {
             configured = tryConfigureNamed(
-                w = w, h = h, formatFps = 60, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = true, includeVbr = true
+                w = encW, h = encH, formatFps = 60, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
             ) ?: tryConfigureNamed(
-                w = w, h = h, formatFps = 60, surfaceCadenceFps = 60, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = false, includeVbr = false
+                w = encW, h = encH, formatFps = 60, operatingFps = 60, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
             )?.also { actualFps = 60 }
         }
 
+        // Tier 5B: Some vendor HALs require KEY_FRAME_RATE=30 in configure() even when encoding 60 FPS surface frames
         if (configured == null) {
             configured = tryConfigureNamed(
-                w = w, h = h, formatFps = 30, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = false, includeVbr = false
+                w = encW, h = encH, formatFps = 30, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = false, disableBFrames = false
+            ) ?: tryConfigureNamed(
+                w = encW, h = encH, formatFps = 30, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
             )
         }
 
-        // Tier 6: Only if strict vendor HAL rejected portrait height > maxSupportedHeight at runtime
-        if (configured == null && (w > encoderConfig.maxSupportedWidth || h > encoderConfig.maxSupportedHeight)) {
+        // Tier 6: Only if strict vendor HAL rejected encoder dimensions at runtime
+        if (configured == null && (encW > encoderConfig.maxSupportedWidth || encH > encoderConfig.maxSupportedHeight)) {
             val scale = min(
-                encoderConfig.maxSupportedWidth.toDouble() / w.toDouble(),
-                encoderConfig.maxSupportedHeight.toDouble() / h.toDouble()
+                encoderConfig.maxSupportedWidth.toDouble() / encW.toDouble(),
+                encoderConfig.maxSupportedHeight.toDouble() / encH.toDouble()
             ).coerceAtMost(1.0)
             val wAlign = max(2, encoderConfig.widthAlignment)
             val hAlign = max(2, encoderConfig.heightAlignment)
-            val fitW = max(wAlign, (((w * scale).roundToInt()) / wAlign) * wAlign)
-            val fitH = max(hAlign, (((h * scale).roundToInt()) / hAlign) * hAlign)
+            val fitW = max(wAlign, (((encW * scale).roundToInt()) / wAlign) * wAlign)
+            val fitH = max(hAlign, (((encH * scale).roundToInt()) / hAlign) * hAlign)
 
             configured = tryConfigureNamed(
-                w = fitW, h = fitH, formatFps = fps, surfaceCadenceFps = fps, bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = true, includeVbr = true
+                w = fitW, h = fitH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = true, disableBFrames = false
             ) ?: tryConfigureNamed(
-                w = fitW, h = fitH, formatFps = min(fps, 60), surfaceCadenceFps = min(fps, 60), bitrate = bitrate,
-                includeProfile = false, fullRangeColor = false, includeRealtimeClock = false, includeVbr = false
+                w = fitW, h = fitH, formatFps = min(fps, 60), operatingFps = min(fps, 60), bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
             )?.also { actualFps = min(fps, 60) }
 
             if (configured != null) {
-                actualWidth = fitW
-                actualHeight = fitH
+                actualEncoderWidth = fitW
+                actualEncoderHeight = fitH
+                if (actualRotationDegrees == 90) {
+                    actualWidth = fitH
+                    actualHeight = fitW
+                } else {
+                    actualWidth = fitW
+                    actualHeight = fitH
+                }
             }
         }
 
-        // Tier 7: System MIME fallback (still preserving exact resolution and requested bitrate)
+        // Tier 7: System MIME fallback (preserving exact resolution and requested bitrate)
         if (configured == null) {
             val altMime = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
                 MediaFormat.MIMETYPE_VIDEO_AVC
             } else {
                 MediaFormat.MIMETYPE_VIDEO_HEVC
             }
-            configured = createEncoderByMime(mime, actualWidth, actualHeight, min(fps, 60), bitrate)?.also {
+            configured = createEncoderByMime(mime, actualEncoderWidth, actualEncoderHeight, min(fps, 60), bitrate)?.also {
                 actualFps = min(fps, 60)
                 activeCodecLabel = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
-            } ?: createEncoderByMime(altMime, actualWidth, actualHeight, min(fps, 60), bitrate)?.also {
+            } ?: createEncoderByMime(altMime, actualEncoderWidth, actualEncoderHeight, min(fps, 60), bitrate)?.also {
                 actualFps = min(fps, 60)
                 activeCodecLabel = if (altMime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
             }
         }
 
         val codec = configured
-            ?: throw IllegalStateException("No compatible video encoder found for ${w}x${h}")
+            ?: throw IllegalStateException("No compatible video encoder found for ${encW}x${encH}")
 
         actualBitrateBps = bitrate
         videoEncoder = codec
@@ -467,7 +538,8 @@ class ScreenRecordingEngine(
         Log.i(
             TAG,
             "Video encoder started: $activeCodecLabel (${encoderConfig.codecName}) " +
-                "${actualWidth}x${actualHeight} @ ${actualFps}fps, ${actualBitrateBps / 1_000_000.0} Mbps"
+                "display=${actualWidth}x${actualHeight} encoder=${actualEncoderWidth}x${actualEncoderHeight} " +
+                "rot=${actualRotationDegrees}° @ ${actualFps}fps, ${actualBitrateBps / 1_000_000.0} Mbps"
         )
     }
 
@@ -498,12 +570,14 @@ class ScreenRecordingEngine(
         w: Int,
         h: Int,
         formatFps: Int,
-        surfaceCadenceFps: Int,
+        operatingFps: Int,
         bitrate: Int,
         includeProfile: Boolean,
+        includeColorMeta: Boolean,
         fullRangeColor: Boolean,
         includeRealtimeClock: Boolean,
-        includeVbr: Boolean
+        includeVbr: Boolean,
+        disableBFrames: Boolean
     ): MediaCodec? {
         if (encoderConfig.codecName.isBlank()) return null
         val format = buildVideoFormat(
@@ -511,12 +585,14 @@ class ScreenRecordingEngine(
             w = w,
             h = h,
             formatFps = formatFps,
-            surfaceCadenceFps = surfaceCadenceFps,
+            operatingFps = operatingFps,
             bitrate = bitrate,
             includeProfile = includeProfile,
+            includeColorMeta = includeColorMeta,
             fullRangeColor = fullRangeColor,
             includeRealtimeClock = includeRealtimeClock,
-            includeVbr = includeVbr
+            includeVbr = includeVbr,
+            disableBFrames = disableBFrames
         )
         return runCatching {
             val codec = MediaCodec.createByCodecName(encoderConfig.codecName)
@@ -531,7 +607,8 @@ class ScreenRecordingEngine(
             Log.w(
                 TAG,
                 "Configure retry (${encoderConfig.codecName} ${w}x${h}@${formatFps}fps " +
-                    "profile=$includeProfile fullRange=$fullRangeColor rt=$includeRealtimeClock vbr=$includeVbr): ${it.message}"
+                    "profile=$includeProfile color=$includeColorMeta rt=$includeRealtimeClock " +
+                    "vbr=$includeVbr noB=$disableBFrames): ${it.message}"
             )
         }.getOrNull()
     }
@@ -541,17 +618,15 @@ class ScreenRecordingEngine(
         w: Int,
         h: Int,
         formatFps: Int,
-        surfaceCadenceFps: Int,
+        operatingFps: Int,
         bitrate: Int,
         includeProfile: Boolean,
+        includeColorMeta: Boolean,
         fullRangeColor: Boolean,
         includeRealtimeClock: Boolean,
-        includeVbr: Boolean
+        includeVbr: Boolean,
+        disableBFrames: Boolean
     ): MediaFormat {
-        // Repeat static screen frames at the EXACT target frame interval (e.g. 16.67ms @ 60fps, 11.11ms @ 90fps)
-        // instead of 100ms (10fps), preventing VFR idle periods from dragging observed FPS down to 40-45 FPS!
-        val repeatIntervalUs = (1_000_000L / surfaceCadenceFps.coerceAtLeast(30))
-
         return MediaFormat.createVideoFormat(mimeType, w, h).apply {
             setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
@@ -560,14 +635,15 @@ class ScreenRecordingEngine(
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, formatFps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatIntervalUs)
 
-            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-            setInteger(
-                MediaFormat.KEY_COLOR_RANGE,
-                if (fullRangeColor) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED
-            )
+            if (includeColorMeta) {
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                setInteger(
+                    MediaFormat.KEY_COLOR_RANGE,
+                    if (fullRangeColor) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED
+                )
+            }
 
             if (includeVbr && encoderConfig.supportsVbr) {
                 setInteger(
@@ -577,8 +653,12 @@ class ScreenRecordingEngine(
             }
 
             if (includeRealtimeClock) {
-                setInteger(MediaFormat.KEY_OPERATING_RATE, surfaceCadenceFps)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, operatingFps)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
+            }
+
+            if (disableBFrames && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             }
 
             if (includeProfile && encoderConfig.preferredProfile != null && encoderConfig.preferredLevel != null) {
@@ -596,7 +676,6 @@ class ScreenRecordingEngine(
         bitrate: Int
     ): MediaCodec? {
         return runCatching {
-            val repeatIntervalUs = (1_000_000L / fps.coerceAtLeast(30))
             val format = MediaFormat.createVideoFormat(mime, w, h).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
@@ -605,7 +684,6 @@ class ScreenRecordingEngine(
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatIntervalUs)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
             val codec = MediaCodec.createEncoderByType(mime)
@@ -874,17 +952,20 @@ class ScreenRecordingEngine(
                         }
 
                         if (!isPaused.get() && muxerStarted && videoTrackIndex >= 0) {
-                            val waitingForKey = awaitKeyFrameAfterResume.get()
+                            val waitingForKey = awaitKeyFrame.get()
                             if (!waitingForKey || isKeyFrame) {
                                 if (waitingForKey && isKeyFrame) {
-                                    awaitKeyFrameAfterResume.set(false)
+                                    awaitKeyFrame.set(false)
                                 }
 
                                 val rawPtsUs = bufferInfo.presentationTimeUs
                                 videoBasePtsUs.compareAndSet(-1L, rawPtsUs)
 
-                                // Frame-accurate pause offset eliminates cumulative wall-clock A/V drift
-                                if (resumeOffsetPending.compareAndSet(true, false) && lastRawVideoPtsUs >= 0L) {
+                                // Direct-surface fallback pause offset (GlSurfaceFramePacer already emits pause-free PTS)
+                                if (!usingGlPacer &&
+                                    resumeOffsetPending.compareAndSet(true, false) &&
+                                    lastRawVideoPtsUs >= 0L
+                                ) {
                                     val gapUs = (rawPtsUs - lastRawVideoPtsUs) - nominalFrameUs
                                     if (gapUs > 0L) {
                                         accumulatedVideoPauseUs.addAndGet(gapUs)
@@ -1064,6 +1145,8 @@ class ScreenRecordingEngine(
         if (videoReady && audioSatisfied) {
             mediaMuxer?.start()
             muxerStarted = true
+            awaitKeyFrame.set(true)
+            requestVideoKeyFrame()
             Log.i(TAG, "MediaMuxer started (videoTrack=$videoTrackIndex, audioTrack=$audioTrackIndex)")
         }
     }

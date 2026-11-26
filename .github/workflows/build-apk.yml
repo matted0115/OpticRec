@@ -34,15 +34,22 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
+      - name: Ensure Secrets Plugin template exists
+        shell: bash
+        run: |
+          if [ ! -f .env.example ]; then
+            echo "# Secrets Gradle Plugin template" > .env.example
+          fi
+
       - name: Compute monotonic versionCode and versionName
         id: version
         shell: bash
         run: |
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="4.0.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="4.3.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -63,19 +70,11 @@ jobs:
             tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
             echo "Restored persistent debug.keystore from debug.keystore.base64"
           else
-            echo "::warning::No persistent keystore found; generating fallback debug.keystore via keytool."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storetype PKCS12 \
-              -alias androiddebugkey \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass android \
-              -keypass android \
-              -dname "CN=OpticRec CI,O=OpticRec,C=US"
+            echo "::error::Persistent signing keystore missing! Cannot guarantee in-place update compatibility."
+            exit 1
           fi
           test -s debug.keystore
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v6
@@ -88,6 +87,20 @@ jobs:
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK signature, ABI, and upgrade metadata
+        shell: bash
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK_PATH"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
+          fi
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
+            "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | grep -E "package:|native-code:" || true
+          fi
 
       - name: Stage APK Artifact
         shell: bash
