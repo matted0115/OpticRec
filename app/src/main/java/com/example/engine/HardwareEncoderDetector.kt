@@ -6,6 +6,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.os.StatFs
 import android.view.Display
 import android.view.WindowManager
@@ -22,9 +23,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Probes physical display metrics (Android 15 maximumWindowMetrics, 480 DPI),
- * display refresh rates, free storage, ARMv8 ABI, and hardware MediaCodec video encoders
- * to guarantee true native full-resolution, high-FPS encoding on Samsung One UI 7 / ARMv8 devices.
+ * Inspects physical display metrics (Android 15 maximumWindowMetrics, 480 DPI),
+ * display refresh rates, battery optimization state, free storage, ARMv8 ABI, and
+ * hardware H.265 (HEVC) / H.264 (AVC) encoders.
  */
 object HardwareEncoderDetector {
 
@@ -42,6 +43,13 @@ object HardwareEncoderDetector {
             val stat = StatFs(Environment.getDataDirectory().path)
             stat.availableBytes
         }.getOrDefault(0L)
+    }
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        return runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrDefault(false)
     }
 
     fun detectHardwareProfile(context: Context): HardwareProfile {
@@ -92,7 +100,8 @@ object HardwareEncoderDetector {
             bestHevcCodecName = bestHevc?.info?.name,
             bestAvcCodecName = bestAvc?.info?.name,
             maxSupportedFpsAtNative = maxFps,
-            freeStorageBytes = getAvailableStorageBytes()
+            freeStorageBytes = getAvailableStorageBytes(),
+            isBatteryUnrestricted = isBatteryOptimizationIgnored(context)
         )
     }
 
@@ -125,9 +134,10 @@ object HardwareEncoderDetector {
             FpsOption.FPS_90 -> 90
         }
 
+        // Strongly prioritize H.265 (HEVC) whenever HEVC or Auto Best HW is selected
         val orderedMimes = when (settings.codecPreference) {
-            CodecPreference.AUTO_BEST,
-            CodecPreference.HEVC_H265 -> listOf(
+            CodecPreference.HEVC_H265,
+            CodecPreference.AUTO_BEST -> listOf(
                 MediaFormat.MIMETYPE_VIDEO_HEVC,
                 MediaFormat.MIMETYPE_VIDEO_AVC
             )
@@ -144,7 +154,7 @@ object HardwareEncoderDetector {
             rawW = targetRawW,
             rawH = targetRawH,
             desiredFps = desiredFps,
-            preferHevc = settings.codecPreference != CodecPreference.AVC_H264
+            strictHevcFirst = settings.codecPreference == CodecPreference.HEVC_H265
         )
 
         if (chosen != null) {
@@ -162,8 +172,8 @@ object HardwareEncoderDetector {
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
             ) == true
 
-            val (profile, level) = pickBestProfileLevel(chosen.mime, chosen.capabilities)
-            val shortCodec = if (chosen.mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "HEVC" else "AVC"
+            val profile = pickPreferredProfile(chosen.mime, chosen.capabilities)
+            val shortCodec = if (chosen.mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
             val accelTag = if (chosen.isHardware) "HW" else "SW"
 
             return ResolvedEncoderConfig(
@@ -177,8 +187,7 @@ object HardwareEncoderDetector {
                 fps = safeFps,
                 bitrateBps = bitrate,
                 supportsVbr = supportsVbr,
-                preferredProfile = profile,
-                preferredLevel = level
+                preferredProfile = profile
             )
         }
 
@@ -186,8 +195,8 @@ object HardwareEncoderDetector {
         val fallbackH = max(320, (targetRawH / 16) * 16)
         return ResolvedEncoderConfig(
             codecName = "",
-            mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
-            codecDisplayLabel = "AVC",
+            mimeType = MediaFormat.MIMETYPE_VIDEO_HEVC,
+            codecDisplayLabel = "H.265",
             isHardwareAccelerated = false,
             width = fallbackW,
             height = fallbackH,
@@ -195,8 +204,7 @@ object HardwareEncoderDetector {
             fps = desiredFps.coerceIn(30, 60),
             bitrateBps = 14_000_000,
             supportsVbr = false,
-            preferredProfile = null,
-            preferredLevel = null
+            preferredProfile = null
         )
     }
 
@@ -219,11 +227,27 @@ object HardwareEncoderDetector {
         rawW: Int,
         rawH: Int,
         desiredFps: Int,
-        preferHevc: Boolean
+        strictHevcFirst: Boolean
     ): EncoderCandidate? {
         if (candidates.isEmpty()) return null
 
-        // Priority 1: Hardware encoder natively supporting aligned full size + desired FPS
+        // When H.265 (HEVC) is explicitly selected, prefer ANY hardware HEVC encoder first
+        if (strictHevcFirst) {
+            val hevcHwExact = candidates.firstOrNull { c ->
+                c.mime == MediaFormat.MIMETYPE_VIDEO_HEVC && c.isHardware && run {
+                    val (w, h) = alignDimensions(rawW, rawH, c.videoCaps)
+                    c.videoCaps.areSizeAndRateSupported(w, h, desiredFps.toDouble())
+                }
+            }
+            if (hevcHwExact != null) return hevcHwExact
+
+            val hevcHwAny = candidates.firstOrNull {
+                it.mime == MediaFormat.MIMETYPE_VIDEO_HEVC && it.isHardware
+            }
+            if (hevcHwAny != null) return hevcHwAny
+        }
+
+        // Priority 1: Hardware encoder supporting aligned full size + desired FPS (ordered HEVC -> AVC)
         val exactHw = candidates.firstOrNull { c ->
             if (!c.isHardware) return@firstOrNull false
             val (w, h) = alignDimensions(rawW, rawH, c.videoCaps)
@@ -243,12 +267,8 @@ object HardwareEncoderDetector {
         val anyHw = candidates.firstOrNull { it.isHardware }
         if (anyHw != null) return anyHw
 
-        // Priority 4: Software fallback matching user preference
-        return if (preferHevc) {
-            candidates.firstOrNull()
-        } else {
-            candidates.firstOrNull { it.mime == MediaFormat.MIMETYPE_VIDEO_AVC } ?: candidates.first()
-        }
+        // Priority 4: Software HEVC / AVC fallback
+        return candidates.firstOrNull()
     }
 
     private fun findVideoEncoders(mime: String): List<EncoderCandidate> {
@@ -304,11 +324,6 @@ object HardwareEncoderDetector {
         }
     }
 
-    /**
-     * Aligns capture dimensions to ARMv8 hardware macroblock boundaries (minimum 16px).
-     * Explicitly checks videoCaps.isSizeSupported() first so tall portrait OLED screens
-     * (e.g., 1080x2400 or 1440x3120 on Samsung One UI 7) are NEVER needlessly downscaled.
-     */
     private fun alignDimensions(
         rawW: Int,
         rawH: Int,
@@ -317,22 +332,18 @@ object HardwareEncoderDetector {
         val wAlign = max(16, videoCaps.widthAlignment)
         val hAlign = max(16, videoCaps.heightAlignment)
 
-        // Round to nearest macroblock-aligned multiple to preserve full native aspect ratio
         val directW = max(wAlign, ((rawW + wAlign / 2) / wAlign) * wAlign)
         val directH = max(hAlign, ((rawH + hAlign / 2) / hAlign) * hAlign)
-
         if (videoCaps.isSizeSupported(directW, directH)) {
             return directW to directH
         }
 
-        // Also check floor-aligned native dimensions before scaling down
         val floorW = max(wAlign, (rawW / wAlign) * wAlign)
         val floorH = max(hAlign, (rawH / hAlign) * hAlign)
         if (videoCaps.isSizeSupported(floorW, floorH)) {
             return floorW to floorH
         }
 
-        // Only scale down if the hardware encoder genuinely cannot encode the native dimensions
         val maxSupportedW = videoCaps.supportedWidths.upper
         val maxSupportedH = videoCaps.supportedHeights.upper
         val minSupportedW = videoCaps.supportedWidths.lower
@@ -390,7 +401,8 @@ object HardwareEncoderDetector {
         quality: BitrateQuality,
         videoCaps: MediaCodecInfo.VideoCapabilities
     ): Int {
-        val baseBpp = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 0.12 else 0.165
+        // H.265 (HEVC) delivers studio-grade sharpness at ~0.125 bpp
+        val baseBpp = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 0.125 else 0.17
         val pixelsPerSecond = width.toDouble() * height.toDouble() * fps.toDouble()
         val rawBps = (pixelsPerSecond * baseBpp * quality.bppMultiplier).toLong()
 
@@ -399,23 +411,26 @@ object HardwareEncoderDetector {
         return clampedSensible.coerceIn(codecRange.lower, codecRange.upper)
     }
 
-    private fun pickBestProfileLevel(
+    /**
+     * Selects the standard high-quality profile (HEVC Main / AVC High) without forcing an
+     * arbitrary max level, letting vendor C2 hardware encoders auto-select the exact compliant level.
+     */
+    private fun pickPreferredProfile(
         mime: String,
         caps: MediaCodecInfo.CodecCapabilities
-    ): Pair<Int?, Int?> {
-        val levels = caps.profileLevels ?: return null to null
-        if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
-            val main = levels
-                .filter { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain }
-                .maxByOrNull { it.level }
-            if (main != null) return main.profile to main.level
+    ): Int? {
+        val levels = caps.profileLevels ?: return null
+        return if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
+            levels.firstOrNull {
+                it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+            }?.profile
         } else if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) {
-            val high = levels
-                .filter { it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh }
-                .maxByOrNull { it.level }
-            if (high != null) return high.profile to high.level
+            levels.firstOrNull {
+                it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+            }?.profile
+        } else {
+            null
         }
-        return null to null
     }
 
     private fun computeTargetDimensions(

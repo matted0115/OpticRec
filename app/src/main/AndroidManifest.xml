@@ -13,10 +13,14 @@
     <!-- Required on Android 13+ for live recording controls notification -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Keeps CPU & hardware HEVC encoder awake so battery doze never drops recordings -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Subtle studio haptic confirmation on record start/stop -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
+        android:allowAudioPlaybackCapture="true"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -41,7 +45,8 @@
             android:name=".service.ScreenRecordService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection|microphone" />
+            android:foregroundServiceType="mediaProjection|microphone"
+            android:stopWithTask="false" />
 
         <service
             android:name=".service.QuickRecordTileService"

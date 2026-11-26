@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -30,10 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -44,6 +47,7 @@ import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.OpticCyan
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.SurfaceCard
 
@@ -52,6 +56,7 @@ import com.example.ui.theme.SurfaceCard
 fun HardwareSpecsSheet(
     profile: HardwareProfile,
     resolved: ResolvedEncoderConfig,
+    onOpenBatterySettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -127,65 +132,70 @@ fun HardwareSpecsSheet(
                         value = resolved.codecDisplayLabel,
                         detail = resolved.codecName.ifBlank { resolved.mimeType }
                     )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = OutlineSubtle
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Smartphone,
                         label = "Capture Resolution",
                         value = "${resolved.width} × ${resolved.height}",
                         detail = "Native ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · BT.709"
                     )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = OutlineSubtle
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Speed,
                         label = "Frame Rate & Bitrate",
                         value = "${resolved.fps} FPS · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
                         detail = "Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz) · ${if (resolved.supportsVbr) "VBR" else "CBR"}"
                     )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = OutlineSubtle
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Memory,
                         label = "Architecture & OS",
                         value = profile.cpuAbi.uppercase(),
                         detail = "${profile.deviceModel} · ${profile.androidVersionLabel}"
                     )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = OutlineSubtle
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.DeveloperBoard,
                         label = "Capture Pipeline",
                         value = "Zero-Copy Surface",
-                        detail = "Direct GPU VirtualDisplay → Hardware MediaCodec · Sync-Frame Pause"
+                        detail = "GPU VirtualDisplay → Hardware MediaCodec · WakeLock Protected"
                     )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = OutlineSubtle
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.GraphicEq,
                         label = "Audio Engine",
                         value = "AAC-LC 48 kHz · 192 kbps",
                         detail = if (profile.supportsInternalAudio) {
-                            "Internal AudioPlaybackCapture + Mic NoiseSuppressor"
+                            "Internal AudioPlaybackCapture + Dual-Thread Mic Mixer"
                         } else {
                             "Requires Android 10+ for internal audio"
                         }
                     )
-                    if (profile.freeStorageBytes > 0L) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = OutlineSubtle
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SpecRow(
+                            icon = Icons.Rounded.BatteryChargingFull,
+                            label = "Battery Protection",
+                            value = if (profile.isBatteryUnrestricted) "Unrestricted" else "Restricted",
+                            detail = if (profile.isBatteryUnrestricted) {
+                                "Background capture exempt from battery sleep"
+                            } else {
+                                "Set Battery to Unrestricted in App Info for long recordings"
+                            },
+                            valueColor = if (profile.isBatteryUnrestricted) StudioEmerald else StudioAmber,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (!profile.isBatteryUnrestricted) {
+                            TextButton(onClick = onOpenBatterySettings) {
+                                Text(text = "Fix", color = OpticCyan)
+                            }
+                        }
+                    }
+                    if (profile.freeStorageBytes > 0L) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                         SpecRow(
                             icon = Icons.Rounded.Storage,
                             label = "Available Storage",
@@ -204,10 +214,12 @@ private fun SpecRow(
     icon: ImageVector,
     label: String,
     value: String,
-    detail: String
+    detail: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top
     ) {
         Icon(
@@ -233,7 +245,7 @@ private fun SpecRow(
                 Text(
                     text = value,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = valueColor
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))

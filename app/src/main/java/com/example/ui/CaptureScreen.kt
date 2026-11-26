@@ -40,7 +40,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -114,6 +116,7 @@ import com.example.ui.theme.RecordCrimsonContainer
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioAmberContainer
 import com.example.ui.theme.StudioEmerald
+import com.example.ui.theme.StudioEmeraldContainer
 import com.example.ui.theme.SurfaceBright
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
@@ -141,10 +144,15 @@ fun CaptureScreen(
     onResumeClick: () -> Unit,
     onCancelCountdownClick: () -> Unit,
     onOpenHardwareSheet: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isLocked = recordingState !is RecordingState.Idle && recordingState !is RecordingState.Error
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+
+    val cardBorderBrush = remember {
+        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.75f), OutlineHairline))
+    }
 
     Box(
         modifier = modifier
@@ -159,13 +167,18 @@ fun CaptureScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Top Pitch-Black Studio Header
+            // Minimal Studio Header
             StudioHeaderBar(
                 resolvedConfig = resolvedConfig,
                 onOpenHardwareSheet = onOpenHardwareSheet
             )
+
+            // Unobtrusive One-Tap Battery Protection Pill (auto-hides once Unrestricted)
+            AnimatedVisibility(visible = !hardwareProfile.isBatteryUnrestricted && !isLocked) {
+                BatteryProtectionBanner(onClick = onOpenBatterySettings)
+            }
 
             // Centerpiece Sculpted AMOLED Shutter Stage
             ShutterStageCard(
@@ -179,20 +192,19 @@ fun CaptureScreen(
                 onCancelCountdownClick = onCancelCountdownClick
             )
 
-            // Essential 1-Tap Controls Card (FPS, Audio, Resolution)
+            // Primary 1-Tap Controls Card (FPS, Internal Audio, Full Resolution)
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHairline),
+                border = BorderStroke(1.dp, cardBorderBrush),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (isLocked) 0.48f else 1f)
+                    .alpha(if (isLocked) 0.45f else 1f)
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    // Frame Rate
                     ControlSectionHeader(
                         icon = Icons.Rounded.Speed,
                         title = stringResource(R.string.label_frame_rate),
@@ -213,7 +225,6 @@ fun CaptureScreen(
 
                     HorizontalDivider(color = OutlineSubtle)
 
-                    // Audio Capture
                     ControlSectionHeader(
                         icon = Icons.Rounded.GraphicEq,
                         title = stringResource(R.string.label_audio_source),
@@ -228,7 +239,6 @@ fun CaptureScreen(
 
                     HorizontalDivider(color = OutlineSubtle)
 
-                    // Resolution
                     ControlSectionHeader(
                         icon = Icons.Rounded.AspectRatio,
                         title = stringResource(R.string.label_resolution),
@@ -245,14 +255,14 @@ fun CaptureScreen(
                 }
             }
 
-            // Expandable Pro Encoding & Capture Drawer
+            // Clean Expandable Studio Settings Drawer
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = SurfaceCard,
                 border = BorderStroke(1.dp, OutlineHairline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (isLocked) 0.48f else 1f)
+                    .alpha(if (isLocked) 0.45f else 1f)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -297,7 +307,7 @@ fun CaptureScreen(
                             } else {
                                 Icons.Rounded.KeyboardArrowDown
                             },
-                            contentDescription = "Expand encoding options",
+                            contentDescription = "Expand studio settings",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -316,7 +326,6 @@ fun CaptureScreen(
                         ) {
                             HorizontalDivider(color = OutlineSubtle)
 
-                            // Hardware Encoder
                             ControlSectionHeader(
                                 icon = Icons.Rounded.Memory,
                                 title = stringResource(R.string.label_encoder),
@@ -331,7 +340,6 @@ fun CaptureScreen(
                                 onSelect = onSelectCodec
                             )
 
-                            // Orientation Lock
                             ControlSectionHeader(
                                 icon = Icons.Rounded.ScreenRotation,
                                 title = stringResource(R.string.label_orientation),
@@ -346,7 +354,6 @@ fun CaptureScreen(
                                 onSelect = onSelectOrientation
                             )
 
-                            // Bitrate Quality
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -372,7 +379,6 @@ fun CaptureScreen(
                                 onSelect = onSelectQuality
                             )
 
-                            // Countdown
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -400,7 +406,6 @@ fun CaptureScreen(
 
                             HorizontalDivider(color = OutlineSubtle)
 
-                            // Auto-Minimize Toggle
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -434,38 +439,80 @@ fun CaptureScreen(
                                 )
                             }
 
-                            // Storage availability telemetry
-                            if (hardwareProfile.freeStorageBytes > 0L) {
+                            // Battery & Storage Status Strip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Surface(
+                                    onClick = onOpenBatterySettings,
                                     shape = RoundedCornerShape(14.dp),
-                                    color = SurfaceElevated,
-                                    border = BorderStroke(1.dp, OutlineSubtle),
-                                    modifier = Modifier.fillMaxWidth()
+                                    color = AmoledBlack,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (hardwareProfile.isBatteryUnrestricted) {
+                                            StudioEmerald.copy(alpha = 0.35f)
+                                        } else {
+                                            StudioAmber.copy(alpha = 0.45f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("battery_status_button")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.BatteryChargingFull,
+                                            contentDescription = null,
+                                            tint = if (hardwareProfile.isBatteryUnrestricted) StudioEmerald else StudioAmber,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(
+                                                if (hardwareProfile.isBatteryUnrestricted) {
+                                                    R.string.battery_status_unrestricted
+                                                } else {
+                                                    R.string.battery_status_restricted
+                                                }
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (hardwareProfile.isBatteryUnrestricted) StudioEmerald else StudioAmber,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                if (hardwareProfile.freeStorageBytes > 0L) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = AmoledBlack,
+                                        border = BorderStroke(1.dp, OutlineSubtle),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Storage,
                                                 contentDescription = null,
-                                                tint = StudioEmerald,
+                                                tint = OpticCyan,
                                                 modifier = Modifier.size(16.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "Available Storage",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = Formatters.formatFileSize(hardwareProfile.freeStorageBytes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Text(
-                                            text = Formatters.formatFileSize(hardwareProfile.freeStorageBytes),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
                                     }
                                 }
                             }
@@ -473,6 +520,52 @@ fun CaptureScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BatteryProtectionBanner(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = StudioAmberContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("battery_protection_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.BatteryChargingFull,
+                contentDescription = null,
+                tint = StudioAmber,
+                modifier = Modifier.size(19.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.battery_warning_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.battery_warning_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Open battery settings",
+                tint = StudioAmber,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -554,7 +647,7 @@ private fun ShutterStageCard(
     val pulseTransition = rememberInfiniteTransition(label = "rec_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
         initialValue = 0.14f,
-        targetValue = 0.32f,
+        targetValue = 0.34f,
         animationSpec = infiniteRepeatable(
             animation = tween(1050, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -595,17 +688,18 @@ private fun ShutterStageCard(
         label = "ring_border"
     )
 
+    val borderBrush = remember(isRecording, isPaused) {
+        when {
+            isPaused -> Brush.verticalGradient(listOf(StudioAmber.copy(alpha = 0.55f), OutlineHairline))
+            isRecording -> Brush.verticalGradient(listOf(RecordCrimson.copy(alpha = 0.65f), OutlineHairline))
+            else -> Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.85f), OutlineHairline))
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(32.dp),
         color = SurfaceCard,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isPaused -> StudioAmber.copy(alpha = 0.45f)
-                isRecording -> RecordCrimson.copy(alpha = 0.55f)
-                else -> OutlineHairline
-            }
-        ),
+        border = BorderStroke(1.dp, borderBrush),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -613,7 +707,7 @@ private fun ShutterStageCard(
                 .fillMaxWidth()
                 .drawBehind {
                     val radius = size.minDimension * 0.78f
-                    val alpha = if (isRecording && !isPaused) pulseAlpha else 0.11f
+                    val alpha = if (isRecording && !isPaused) pulseAlpha else 0.10f
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(glowColor.copy(alpha = alpha), Color.Transparent),
@@ -627,7 +721,6 @@ private fun ShutterStageCard(
                 .padding(horizontal = 22.dp, vertical = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Status Pill
             val statusText = when {
                 isCountdown -> stringResource(R.string.status_countdown)
                 isFinalizing -> stringResource(R.string.status_finalizing)
@@ -672,7 +765,6 @@ private fun ShutterStageCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Primary Telemetry / Live Timecode
             when (recordingState) {
                 is RecordingState.Recording -> {
                     Text(
@@ -682,9 +774,11 @@ private fun ShutterStageCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "${recordingState.activeWidth}×${recordingState.activeHeight} · ${recordingState.activeFps} FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
+                        text = "${recordingState.activeWidth}×${recordingState.activeHeight} · ${recordingState.activeFps} FPS · ${recordingState.activeCodecLabel} · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (recordingState.activeAudioLabel != AudioSourceOption.MUTE.shortLabel) {
                         Spacer(modifier = Modifier.height(10.dp))
@@ -702,7 +796,7 @@ private fun ShutterStageCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${settings.audioSource.shortLabel}",
+                        text = "${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -729,7 +823,7 @@ private fun ShutterStageCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "${resolvedConfig.fps} FPS · ${settings.audioSource.shortLabel} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)}",
+                        text = "${resolvedConfig.fps} FPS · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -738,7 +832,6 @@ private fun ShutterStageCard(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Primary Shutter + Contextual Pause/Resume
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(20.dp)
@@ -769,7 +862,6 @@ private fun ShutterStageCard(
                     }
                 }
 
-                // Precision Camera Shutter with Concentric Lens Tick Ring
                 val shutterDesc = when {
                     isCountdown -> stringResource(R.string.action_cancel_countdown)
                     isRecording -> stringResource(R.string.action_stop_recording)

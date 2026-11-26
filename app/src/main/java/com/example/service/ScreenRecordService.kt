@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -48,6 +50,7 @@ class ScreenRecordService : Service() {
         private const val CHANNEL_ID = "opticrec_recording_channel"
         private const val NOTIFICATION_ID = 4801
         private const val MIN_FREE_STORAGE_BYTES = 100L * 1024L * 1024L // 100 MB safety floor
+        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L // 6-hour safety ceiling
 
         const val ACTION_START = "com.example.action.START_RECORDING"
         const val ACTION_PAUSE = "com.example.action.PAUSE_RECORDING"
@@ -93,13 +96,14 @@ class ScreenRecordService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var engine: ScreenRecordingEngine? = null
     private var tickerJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var activeElapsedMs = 0L
     private var lastTickRealtimeMs = 0L
     private var activeWidth = 0
     private var activeHeight = 0
     private var activeFps = 60
-    private var activeCodecLabel = "HEVC HW"
+    private var activeCodecLabel = "H.265 HW"
     private var activeAudioLabel = "Internal"
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -119,10 +123,39 @@ class ScreenRecordService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep foreground screen recording running seamlessly even if app is swiped from Recents
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireRecordingWakeLock() {
+        releaseRecordingWakeLock()
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "OpticRec::CaptureWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }.onFailure {
+            Log.w(TAG, "Unable to acquire recording wake lock", it)
+        }
+    }
+
+    private fun releaseRecordingWakeLock() {
+        runCatching {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        }
+        wakeLock = null
+    }
+
     private fun handleStart(intent: Intent) {
         if (engine != null) return
 
-        // Guard against starting with critically low storage
         val freeBytes = HardwareEncoderDetector.getAvailableStorageBytes()
         if (freeBytes in 1 until MIN_FREE_STORAGE_BYTES) {
             RecordingSessionController.updateState(RecordingState.Idle)
@@ -162,7 +195,7 @@ class ScreenRecordService : Service() {
                 ?: FpsOption.AUTO,
             codecPreference = intent.getStringExtra(EXTRA_CODEC)
                 ?.let { runCatching { CodecPreference.valueOf(it) }.getOrNull() }
-                ?: CodecPreference.AUTO_BEST,
+                ?: CodecPreference.HEVC_H265,
             bitrateQuality = intent.getStringExtra(EXTRA_QUALITY)
                 ?.let { runCatching { BitrateQuality.valueOf(it) }.getOrNull() }
                 ?: BitrateQuality.ADAPTIVE
@@ -186,7 +219,7 @@ class ScreenRecordService : Service() {
         activeCodecLabel = resolvedConfig.codecDisplayLabel
         activeAudioLabel = effectiveAudio.shortLabel
 
-        // CRITICAL for Android 14/15: promote to foreground with mediaProjection type BEFORE getMediaProjection()
+        // CRITICAL for Android 14/15: startForeground with mediaProjection BEFORE getMediaProjection()
         val fgsType = computeForegroundServiceType(effectiveAudio, hasAudioPerm)
         val initialNotif = buildNotification(isPaused = false, elapsedMs = 0L, bytes = 0L)
         try {
@@ -219,6 +252,8 @@ class ScreenRecordService : Service() {
             return
         }
 
+        acquireRecordingWakeLock()
+
         val newEngine = ScreenRecordingEngine(
             context = this,
             mediaProjection = mediaProjection,
@@ -238,14 +273,17 @@ class ScreenRecordService : Service() {
         try {
             newEngine.start()
             engine = newEngine
+            activeCodecLabel = newEngine.activeCodecLabel
             activeElapsedMs = 0L
             lastTickRealtimeMs = SystemClock.elapsedRealtime()
 
             publishRecordingState(isPaused = false)
+            updateNotification(isPaused = false)
             QuickRecordTileService.requestTileRefresh(this)
             startTicker()
         } catch (e: Exception) {
             Log.e(TAG, "Recording engine failed to start", e)
+            releaseRecordingWakeLock()
             RecordingSessionController.updateState(RecordingState.Idle)
             RecordingSessionController.emitEvent(
                 RecordingEvent.Error("Encoder error: ${e.localizedMessage ?: "Unsupported configuration"}")
@@ -280,6 +318,7 @@ class ScreenRecordService : Service() {
 
     private fun handleStop() {
         val currentEngine = engine ?: run {
+            releaseRecordingWakeLock()
             RecordingSessionController.updateState(RecordingState.Idle)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -293,6 +332,7 @@ class ScreenRecordService : Service() {
 
         serviceScope.launch(Dispatchers.IO) {
             val savedUri = currentEngine.stopAndFinalize(deleteIncomplete = false)
+            releaseRecordingWakeLock()
             RecordingSessionController.updateState(RecordingState.Idle)
             if (savedUri != null) {
                 RecordingSessionController.emitEvent(RecordingEvent.Saved(savedUri))
@@ -322,10 +362,10 @@ class ScreenRecordService : Service() {
                 publishRecordingState(isPaused = paused)
 
                 tickCount++
-                if (tickCount % 8 == 0) { // ~1 second notification refresh
+                if (tickCount % 8 == 0) {
                     updateNotification(isPaused = paused)
                 }
-                if (tickCount % 80 == 0) { // ~10 second low-storage safety check
+                if (tickCount % 80 == 0) {
                     val remaining = HardwareEncoderDetector.getAvailableStorageBytes()
                     if (remaining in 1 until MIN_FREE_STORAGE_BYTES) {
                         RecordingSessionController.emitEvent(
@@ -335,7 +375,7 @@ class ScreenRecordService : Service() {
                         break
                     }
                 }
-                delay(125L) // Smooth 8Hz UI timer & audio meter updates
+                delay(125L)
             }
         }
     }
@@ -428,7 +468,7 @@ class ScreenRecordService : Service() {
         val timeText = formatTimecodeShort(elapsedMs)
         val sizeText = Formatters.formatFileSize(bytes)
         val title = getString(if (isPaused) R.string.notif_title_paused else R.string.notif_title_recording)
-        val subtitle = "$timeText · ${activeWidth}×${activeHeight} · ${activeFps} FPS · $sizeText"
+        val subtitle = "$timeText · ${activeWidth}×${activeHeight} · ${activeFps} FPS · $activeCodecLabel · $sizeText"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_record)
@@ -436,6 +476,7 @@ class ScreenRecordService : Service() {
             .setContentText(subtitle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openAppIntent)
@@ -458,6 +499,7 @@ class ScreenRecordService : Service() {
             runCatching { active.stopAndFinalize(deleteIncomplete = false) }
             RecordingSessionController.updateState(RecordingState.Idle)
         }
+        releaseRecordingWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }

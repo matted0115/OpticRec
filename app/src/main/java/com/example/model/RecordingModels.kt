@@ -37,9 +37,9 @@ enum class OrientationOption(val label: String) {
 }
 
 enum class CodecPreference(val label: String, val shortLabel: String) {
-    AUTO_BEST("Auto Best HW", "Best HW"),
-    HEVC_H265("HEVC (H.265)", "HEVC"),
-    AVC_H264("AVC (H.264)", "AVC")
+    HEVC_H265("H.265 (HEVC)", "H.265 HEVC"),
+    AUTO_BEST("Auto Best HW", "Auto HW"),
+    AVC_H264("H.264 (AVC)", "H.264 AVC")
 }
 
 enum class BitrateQuality(val label: String, val bppMultiplier: Double) {
@@ -59,7 +59,7 @@ data class RecordingSettings(
     val orientation: OrientationOption = OrientationOption.AUTO,
     val audioSource: AudioSourceOption = AudioSourceOption.INTERNAL,
     val fpsOption: FpsOption = FpsOption.AUTO,
-    val codecPreference: CodecPreference = CodecPreference.AUTO_BEST,
+    val codecPreference: CodecPreference = CodecPreference.HEVC_H265,
     val bitrateQuality: BitrateQuality = BitrateQuality.ADAPTIVE,
     val countdown: CountdownOption = CountdownOption.THREE_SEC,
     val autoMinimizeOnStart: Boolean = true
@@ -76,8 +76,7 @@ data class ResolvedEncoderConfig(
     val fps: Int,
     val bitrateBps: Int,
     val supportsVbr: Boolean,
-    val preferredProfile: Int?,
-    val preferredLevel: Int?
+    val preferredProfile: Int?
 )
 
 data class HardwareProfile(
@@ -95,7 +94,8 @@ data class HardwareProfile(
     val bestHevcCodecName: String?,
     val bestAvcCodecName: String?,
     val maxSupportedFpsAtNative: Int,
-    val freeStorageBytes: Long
+    val freeStorageBytes: Long,
+    val isBatteryUnrestricted: Boolean
 )
 
 sealed interface RecordingState {

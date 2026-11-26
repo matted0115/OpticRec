@@ -29,16 +29,15 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Compute monotonic versionCode & versionName
+      - name: Compute monotonic versionCode and versionName
         id: version
         shell: bash
         run: |
-          # Strictly monotonic versionCode guarantees seamless in-place APK updates
           VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="3.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -47,11 +46,9 @@ jobs:
       - name: Restore persistent signing keystore
         shell: bash
         run: |
-          # Decoding the repository's persistent debug.keystore.base64 ensures every build
-          # shares the exact same signing certificate so updates install in-place without uninstalling.
           if [ -f debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
-            echo "Restored persistent debug.keystore from debug.keystore.base64"
+            echo "Restored persistent debug.keystore for seamless in-place updates"
           else
             echo "::error::debug.keystore.base64 is missing; cannot guarantee consistent APK signature."
             exit 1
@@ -62,32 +59,37 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Upgrade-Compatible APK (Debug-Signed with Persistent Key)
+      - name: Build Upgrade-Compatible APK
         env:
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare APK Artifact
+      - name: Stage APK Artifact
         shell: bash
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/OpticRec-v${{ steps.version.outputs.version_name }}-build${{ steps.version.outputs.version_code }}.apk"
 
-      - name: Build Release APK (when Release Signing Secrets are configured)
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+      - name: Build Optional Release APK (if signing secrets exist)
         env:
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         shell: bash
         run: |
-          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 --decode > my-upload-key.jks
-          gradle :app:assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk "dist/OpticRec-v${{ steps.version.outputs.version_name }}-release.apk"
-          rm -f my-upload-key.jks
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Release signing secrets detected; building release APK..."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            gradle :app:assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk "dist/OpticRec-v${APP_VERSION_NAME}-release.apk"
+            rm -f "$KEYSTORE_PATH"
+          else
+            echo "Release signing secrets not configured; skipping release APK (persistent-key APK already built)."
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

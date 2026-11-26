@@ -7,8 +7,10 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -96,7 +98,8 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     quickStartRequested = quickStartTrigger.value,
                     onConsumeQuickStart = { quickStartTrigger.value = false },
-                    onMinimizeApp = { moveTaskToBack(true) }
+                    onMinimizeApp = { moveTaskToBack(true) },
+                    onOpenBatterySettings = { openBatteryUnrestrictedSettings() }
                 )
             }
         }
@@ -118,6 +121,26 @@ class MainActivity : ComponentActivity() {
             quickStartTrigger.value = true
         }
     }
+
+    /**
+     * Opens OpticRec's App Info screen (Battery -> Unrestricted on Samsung One UI 7 / Android 15)
+     * with clean fallback to the system Battery Optimization list, using zero restricted permissions.
+     */
+    private fun openBatteryUnrestrictedSettings() {
+        val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(appDetailsIntent) }.onFailure {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -125,7 +148,8 @@ private fun OpticRecApp(
     viewModel: MainViewModel,
     quickStartRequested: Boolean,
     onConsumeQuickStart: () -> Unit,
-    onMinimizeApp: () -> Unit
+    onMinimizeApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -143,7 +167,6 @@ private fun OpticRecApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Automatically refresh display resolution/orientation metrics on rotation or fold/unfold
     LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
         viewModel.refreshHardwareProfile()
     }
@@ -386,6 +409,7 @@ private fun OpticRecApp(
                             onResumeClick = viewModel::resumeRecording,
                             onCancelCountdownClick = viewModel::cancelCountdown,
                             onOpenHardwareSheet = { showHardwareSheet = true },
+                            onOpenBatterySettings = onOpenBatterySettings,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -416,6 +440,10 @@ private fun OpticRecApp(
         HardwareSpecsSheet(
             profile = hardwareProfile,
             resolved = resolvedConfig,
+            onOpenBatterySettings = {
+                showHardwareSheet = false
+                onOpenBatterySettings()
+            },
             onDismiss = { showHardwareSheet = false }
         )
     }
