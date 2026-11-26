@@ -1,0 +1,267 @@
+package com.example.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.AudioSourceOption
+import com.example.ui.theme.AmoledBlack
+import com.example.ui.theme.OpticCyan
+import com.example.ui.theme.OpticCyanContainer
+import com.example.ui.theme.OutlineHairline
+import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.RecordCrimson
+import com.example.ui.theme.StudioAmber
+
+@Composable
+internal fun LiveAudioLevelMeter(
+    level: Float,
+    isPaused: Boolean
+) {
+    val smoothLevel by animateFloatAsState(
+        targetValue = if (isPaused) 0f else level.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 100),
+        label = "audio_level"
+    )
+    Canvas(
+        modifier = Modifier
+            .width(164.dp)
+            .height(10.dp)
+    ) {
+        val barCount = 18
+        val gap = 3.dp.toPx()
+        val barWidth = (size.width - gap * (barCount - 1)) / barCount
+        val activeBars = (smoothLevel * barCount).toInt()
+        for (i in 0 until barCount) {
+            val isLit = i < activeBars
+            val barColor = when {
+                !isLit -> OutlineHairline
+                i >= 15 -> RecordCrimson
+                i >= 11 -> StudioAmber
+                else -> OpticCyan
+            }
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(x = i * (barWidth + gap), y = 2.dp.toPx()),
+                size = Size(width = barWidth, height = size.height - 4.dp.toPx()),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ControlSectionHeader(
+    icon: ImageVector,
+    title: String,
+    badge: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = OpticCyan,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = badge,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+internal fun <T> SegmentedPillRow(
+    options: List<T>,
+    selected: T,
+    enabled: Boolean,
+    labelProvider: (T) -> String,
+    tagPrefix: String,
+    onSelect: (T) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = AmoledBlack,
+        border = BorderStroke(1.dp, OutlineSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            options.forEachIndexed { index, item ->
+                val isSelected = item == selected
+                val bgColor by animateColorAsState(
+                    targetValue = if (isSelected) OpticCyan else Color.Transparent,
+                    label = "seg_bg"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) AmoledBlack else MaterialTheme.colorScheme.onSurfaceVariant,
+                    label = "seg_fg"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(bgColor)
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (!isSelected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(item)
+                                }
+                            }
+                        )
+                        .testTag("${tagPrefix}_$index"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelProvider(item),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AudioSourceGrid(
+    selected: AudioSourceOption,
+    enabled: Boolean,
+    supportsInternalAudio: Boolean,
+    onSelect: (AudioSourceOption) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val items = listOf(
+        Triple(AudioSourceOption.INTERNAL, Icons.Rounded.GraphicEq, supportsInternalAudio),
+        Triple(AudioSourceOption.INTERNAL_AND_MIC, Icons.Rounded.RecordVoiceOver, supportsInternalAudio),
+        Triple(AudioSourceOption.MIC, Icons.Rounded.Mic, true),
+        Triple(AudioSourceOption.MUTE, Icons.Rounded.VolumeOff, true)
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items.forEach { (option, icon, supported) ->
+            val isSelected = option == selected
+            val canClick = enabled && supported
+            val containerColor by animateColorAsState(
+                targetValue = if (isSelected) OpticCyanContainer else AmoledBlack,
+                label = "audio_bg"
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (isSelected) OpticCyan else OutlineSubtle,
+                label = "audio_border"
+            )
+            val contentColor by animateColorAsState(
+                targetValue = if (isSelected) OpticCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                label = "audio_fg"
+            )
+
+            Surface(
+                onClick = {
+                    if (canClick && !isSelected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(option)
+                    }
+                },
+                enabled = canClick,
+                shape = RoundedCornerShape(16.dp),
+                color = containerColor,
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 64.dp)
+                    .testTag("audio_option_${option.name.lowercase()}")
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = option.label,
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Text(
+                        text = option.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}

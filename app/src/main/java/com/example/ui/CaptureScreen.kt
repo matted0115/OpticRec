@@ -7,17 +7,11 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,25 +39,15 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -77,13 +61,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -116,7 +97,6 @@ import com.example.ui.theme.RecordCrimsonContainer
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioAmberContainer
 import com.example.ui.theme.StudioEmerald
-import com.example.ui.theme.StudioEmeraldContainer
 import com.example.ui.theme.SurfaceBright
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
@@ -148,10 +128,10 @@ fun CaptureScreen(
     modifier: Modifier = Modifier
 ) {
     val isLocked = recordingState !is RecordingState.Idle && recordingState !is RecordingState.Error
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
 
     val cardBorderBrush = remember {
-        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.75f), OutlineHairline))
+        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.7f), OutlineHairline))
     }
 
     Box(
@@ -163,25 +143,26 @@ fun CaptureScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
+                .widthIn(max = 600.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(top = 10.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Minimal Studio Header
+            // Ultra-Clean Studio Top Bar
             StudioHeaderBar(
                 resolvedConfig = resolvedConfig,
-                onOpenHardwareSheet = onOpenHardwareSheet
+                onOpenHardwareSheet = onOpenHardwareSheet,
+                onOpenSettingsSheet = { showSettingsSheet = true }
             )
 
-            // Unobtrusive One-Tap Battery Protection Pill (auto-hides once Unrestricted)
+            // Compact Battery Protection Pill (auto-hides once Unrestricted)
             AnimatedVisibility(visible = !hardwareProfile.isBatteryUnrestricted && !isLocked) {
                 BatteryProtectionBanner(onClick = onOpenBatterySettings)
             }
 
-            // Centerpiece Sculpted AMOLED Shutter Stage
-            ShutterStageCard(
+            // Pure AMOLED Open Hero Shutter Stage (no boxy wrapper — floats on true #000000)
+            AmoledShutterStage(
                 recordingState = recordingState,
                 resolvedConfig = resolvedConfig,
                 settings = settings,
@@ -192,24 +173,24 @@ fun CaptureScreen(
                 onCancelCountdownClick = onCancelCountdownClick
             )
 
-            // Primary 1-Tap Controls Card (FPS, Internal Audio, Full Resolution)
+            // Single Essential 1-Tap Control Deck (FPS · Internal Audio · Full Resolution)
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = SurfaceCard,
                 border = BorderStroke(1.dp, cardBorderBrush),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (isLocked) 0.45f else 1f)
+                    .alpha(if (isLocked) 0.42f else 1f)
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     ControlSectionHeader(
                         icon = Icons.Rounded.Speed,
                         title = stringResource(R.string.label_frame_rate),
                         badge = if (settings.fpsOption == FpsOption.AUTO) {
-                            "${resolvedConfig.fps} FPS (${hardwareProfile.currentRefreshRateHz} Hz)"
+                            "${resolvedConfig.fps} FPS · ${hardwareProfile.currentRefreshRateHz} Hz"
                         } else {
                             "${resolvedConfig.fps} FPS locked"
                         }
@@ -228,7 +209,11 @@ fun CaptureScreen(
                     ControlSectionHeader(
                         icon = Icons.Rounded.GraphicEq,
                         title = stringResource(R.string.label_audio_source),
-                        badge = settings.audioSource.label
+                        badge = if (settings.audioSource == AudioSourceOption.MUTE) {
+                            "Silent"
+                        } else {
+                            "${settings.audioSource.shortLabel} · 320k Stereo"
+                        }
                     )
                     AudioSourceGrid(
                         selected = settings.audioSource,
@@ -242,7 +227,7 @@ fun CaptureScreen(
                     ControlSectionHeader(
                         icon = Icons.Rounded.AspectRatio,
                         title = stringResource(R.string.label_resolution),
-                        badge = "${resolvedConfig.width}×${resolvedConfig.height} · ${hardwareProfile.densityDpi} DPI"
+                        badge = "${resolvedConfig.width}×${resolvedConfig.height} · ${settings.bitrateQuality.label}"
                     )
                     SegmentedPillRow(
                         options = ResolutionOption.entries,
@@ -254,331 +239,39 @@ fun CaptureScreen(
                     )
                 }
             }
-
-            // Clean Expandable Studio Settings Drawer
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHairline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(if (isLocked) 0.45f else 1f)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 60.dp)
-                            .clickable(onClick = { showAdvanced = !showAdvanced })
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
-                            .testTag("toggle_advanced_options"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = null,
-                                tint = OpticCyan,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.label_advanced_options),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${resolvedConfig.codecDisplayLabel} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)} · ${settings.orientation.label} · ${settings.countdown.label}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = if (showAdvanced) {
-                                Icons.Rounded.KeyboardArrowUp
-                            } else {
-                                Icons.Rounded.KeyboardArrowDown
-                            },
-                            contentDescription = "Expand studio settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = showAdvanced,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(bottom = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            HorizontalDivider(color = OutlineSubtle)
-
-                            ControlSectionHeader(
-                                icon = Icons.Rounded.Memory,
-                                title = stringResource(R.string.label_encoder),
-                                badge = resolvedConfig.codecName.ifBlank { resolvedConfig.codecDisplayLabel }
-                            )
-                            SegmentedPillRow(
-                                options = CodecPreference.entries,
-                                selected = settings.codecPreference,
-                                enabled = !isLocked,
-                                labelProvider = { it.shortLabel },
-                                tagPrefix = "codec_option",
-                                onSelect = onSelectCodec
-                            )
-
-                            ControlSectionHeader(
-                                icon = Icons.Rounded.ScreenRotation,
-                                title = stringResource(R.string.label_orientation),
-                                badge = "${resolvedConfig.width}×${resolvedConfig.height}"
-                            )
-                            SegmentedPillRow(
-                                options = OrientationOption.entries,
-                                selected = settings.orientation,
-                                enabled = !isLocked,
-                                labelProvider = { it.label },
-                                tagPrefix = "orientation_option",
-                                onSelect = onSelectOrientation
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.label_quality),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = Formatters.formatBitrateMbps(resolvedConfig.bitrateBps),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = OpticCyan
-                                )
-                            }
-                            SegmentedPillRow(
-                                options = BitrateQuality.entries,
-                                selected = settings.bitrateQuality,
-                                enabled = !isLocked,
-                                labelProvider = { it.label },
-                                tagPrefix = "quality_option",
-                                onSelect = onSelectQuality
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.label_countdown),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = settings.countdown.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            SegmentedPillRow(
-                                options = CountdownOption.entries,
-                                selected = settings.countdown,
-                                enabled = !isLocked,
-                                labelProvider = { it.label },
-                                tagPrefix = "countdown_option",
-                                onSelect = onSelectCountdown
-                            )
-
-                            HorizontalDivider(color = OutlineSubtle)
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.label_auto_minimize),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.desc_auto_minimize),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = settings.autoMinimizeOnStart,
-                                    onCheckedChange = onToggleAutoMinimize,
-                                    enabled = !isLocked,
-                                    modifier = Modifier.testTag("auto_minimize_switch"),
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = AmoledBlack,
-                                        checkedTrackColor = OpticCyan,
-                                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        uncheckedTrackColor = SurfaceElevated
-                                    )
-                                )
-                            }
-
-                            // Battery & Storage Status Strip
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    onClick = onOpenBatterySettings,
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = AmoledBlack,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (hardwareProfile.isBatteryUnrestricted) {
-                                            StudioEmerald.copy(alpha = 0.35f)
-                                        } else {
-                                            StudioAmber.copy(alpha = 0.45f)
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("battery_status_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.BatteryChargingFull,
-                                            contentDescription = null,
-                                            tint = if (hardwareProfile.isBatteryUnrestricted) StudioEmerald else StudioAmber,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = stringResource(
-                                                if (hardwareProfile.isBatteryUnrestricted) {
-                                                    R.string.battery_status_unrestricted
-                                                } else {
-                                                    R.string.battery_status_restricted
-                                                }
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (hardwareProfile.isBatteryUnrestricted) StudioEmerald else StudioAmber,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                if (hardwareProfile.freeStorageBytes > 0L) {
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = AmoledBlack,
-                                        border = BorderStroke(1.dp, OutlineSubtle),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Storage,
-                                                contentDescription = null,
-                                                tint = OpticCyan,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = Formatters.formatFileSize(hardwareProfile.freeStorageBytes),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
-}
 
-@Composable
-private fun BatteryProtectionBanner(onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = StudioAmberContainer.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("battery_protection_banner")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.BatteryChargingFull,
-                contentDescription = null,
-                tint = StudioAmber,
-                modifier = Modifier.size(19.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.battery_warning_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.battery_warning_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = "Open battery settings",
-                tint = StudioAmber,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+    if (showSettingsSheet) {
+        StudioSettingsSheet(
+            settings = settings,
+            hardwareProfile = hardwareProfile,
+            resolvedConfig = resolvedConfig,
+            isLocked = isLocked,
+            onSelectCodec = onSelectCodec,
+            onSelectQuality = onSelectQuality,
+            onSelectOrientation = onSelectOrientation,
+            onSelectCountdown = onSelectCountdown,
+            onToggleAutoMinimize = onToggleAutoMinimize,
+            onOpenBatterySettings = {
+                showSettingsSheet = false
+                onOpenBatterySettings()
+            },
+            onDismiss = { showSettingsSheet = false }
+        )
     }
 }
 
 @Composable
 private fun StudioHeaderBar(
     resolvedConfig: ResolvedEncoderConfig,
-    onOpenHardwareSheet: () -> Unit
+    onOpenHardwareSheet: () -> Unit,
+    onOpenSettingsSheet: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -597,38 +290,110 @@ private fun StudioHeaderBar(
             )
         }
 
-        Surface(
-            onClick = onOpenHardwareSheet,
-            shape = RoundedCornerShape(50),
-            color = SurfaceCard,
-            border = BorderStroke(1.dp, OutlineHighlight),
-            modifier = Modifier
-                .heightIn(min = 40.dp)
-                .testTag("hardware_badge_button")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                onClick = onOpenHardwareSheet,
+                shape = RoundedCornerShape(50),
+                color = SurfaceCard,
+                border = BorderStroke(1.dp, OutlineHighlight),
+                modifier = Modifier
+                    .heightIn(min = 42.dp)
+                    .testTag("hardware_badge_button")
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else OpticCyan)
-                )
-                Spacer(modifier = Modifier.width(7.dp))
-                Text(
-                    text = "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else OpticCyan)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onOpenSettingsSheet,
+                shape = CircleShape,
+                color = SurfaceCard,
+                border = BorderStroke(1.dp, OutlineHighlight),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("toggle_advanced_options")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = stringResource(R.string.label_advanced_options),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ShutterStageCard(
+private fun BatteryProtectionBanner(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = StudioAmberContainer.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("battery_protection_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.BatteryChargingFull,
+                contentDescription = null,
+                tint = StudioAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.battery_warning_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.battery_warning_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Open battery settings",
+                tint = StudioAmber,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AmoledShutterStage(
     recordingState: RecordingState,
     resolvedConfig: ResolvedEncoderConfig,
     settings: RecordingSettings,
@@ -665,7 +430,7 @@ private fun ShutterStageCard(
     )
 
     val innerSize by animateDpAsState(
-        targetValue = if (isRecording) 34.dp else 64.dp,
+        targetValue = if (isRecording) 34.dp else 66.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -674,7 +439,7 @@ private fun ShutterStageCard(
     )
 
     val innerCorner by animateDpAsState(
-        targetValue = if (isRecording) 10.dp else 32.dp,
+        targetValue = if (isRecording) 10.dp else 33.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "shutter_inner_corner"
     )
@@ -688,489 +453,274 @@ private fun ShutterStageCard(
         label = "ring_border"
     )
 
-    val borderBrush = remember(isRecording, isPaused) {
-        when {
-            isPaused -> Brush.verticalGradient(listOf(StudioAmber.copy(alpha = 0.55f), OutlineHairline))
-            isRecording -> Brush.verticalGradient(listOf(RecordCrimson.copy(alpha = 0.65f), OutlineHairline))
-            else -> Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.85f), OutlineHairline))
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(32.dp),
-        color = SurfaceCard,
-        border = BorderStroke(1.dp, borderBrush),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    val radius = size.minDimension * 0.78f
-                    val alpha = if (isRecording && !isPaused) pulseAlpha else 0.10f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(glowColor.copy(alpha = alpha), Color.Transparent),
-                            center = Offset(size.width * 0.5f, size.height * 0.48f),
-                            radius = radius
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.48f),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val radius = size.minDimension * 0.72f
+                val alpha = if (isRecording && !isPaused) pulseAlpha else 0.08f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glowColor.copy(alpha = alpha), Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.54f),
                         radius = radius
-                    )
-                }
-                .padding(horizontal = 22.dp, vertical = 26.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.54f),
+                    radius = radius
+                )
+            }
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        val statusText = when {
+            isCountdown -> stringResource(R.string.status_countdown)
+            isFinalizing -> stringResource(R.string.status_finalizing)
+            isPaused -> stringResource(R.string.status_paused)
+            isRecording -> stringResource(R.string.status_recording)
+            else -> stringResource(R.string.status_ready)
+        }
+        val statusBg = when {
+            isPaused -> StudioAmberContainer
+            isRecording -> RecordCrimsonContainer
+            else -> OpticCyanContainer
+        }
+        val statusFg = when {
+            isPaused -> StudioAmber
+            isRecording -> RecordCrimson
+            else -> OpticCyan
+        }
+
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = statusBg,
+            border = BorderStroke(1.dp, statusFg.copy(alpha = 0.28f))
         ) {
-            val statusText = when {
-                isCountdown -> stringResource(R.string.status_countdown)
-                isFinalizing -> stringResource(R.string.status_finalizing)
-                isPaused -> stringResource(R.string.status_paused)
-                isRecording -> stringResource(R.string.status_recording)
-                else -> stringResource(R.string.status_ready)
-            }
-            val statusBg = when {
-                isPaused -> StudioAmberContainer
-                isRecording -> RecordCrimsonContainer
-                else -> OpticCyanContainer
-            }
-            val statusFg = when {
-                isPaused -> StudioAmber
-                isRecording -> RecordCrimson
-                else -> OpticCyan
-            }
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = statusBg,
-                border = BorderStroke(1.dp, statusFg.copy(alpha = 0.25f))
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusFg)
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusFg
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(statusFg)
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusFg
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        when (recordingState) {
+            is RecordingState.Recording -> {
+                Text(
+                    text = Formatters.formatLiveTimecode(recordingState.elapsedMs),
+                    style = MaterialTheme.typography.displayLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${recordingState.activeWidth}×${recordingState.activeHeight} · ${recordingState.activeFps} FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (recordingState.activeAudioLabel != AudioSourceOption.MUTE.shortLabel) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LiveAudioLevelMeter(
+                        level = recordingState.audioLevel,
+                        isPaused = recordingState.isPaused
                     )
                 }
             }
+            is RecordingState.Countdown -> {
+                Text(
+                    text = recordingState.secondsRemaining.toString(),
+                    style = MaterialTheme.typography.displayLarge,
+                    color = OpticCyan
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            is RecordingState.Finalizing -> {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .size(34.dp),
+                    color = OpticCyan,
+                    strokeWidth = 3.dp
+                )
+                Text(
+                    text = "Saving to Movies/OpticRec…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            else -> {
+                Text(
+                    text = "${resolvedConfig.width} × ${resolvedConfig.height}",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${resolvedConfig.fps} FPS · ${settings.bitrateQuality.label} · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
-            Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-            when (recordingState) {
-                is RecordingState.Recording -> {
-                    Text(
-                        text = Formatters.formatLiveTimecode(recordingState.elapsedMs),
-                        style = MaterialTheme.typography.displayLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${recordingState.activeWidth}×${recordingState.activeHeight} · ${recordingState.activeFps} FPS · ${recordingState.activeCodecLabel} · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (recordingState.activeAudioLabel != AudioSourceOption.MUTE.shortLabel) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LiveAudioLevelMeter(
-                            level = recordingState.audioLevel,
-                            isPaused = recordingState.isPaused
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(22.dp)
+        ) {
+            AnimatedVisibility(visible = isRecording) {
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (isPaused) onResumeClick() else onPauseClick()
+                    },
+                    shape = CircleShape,
+                    color = SurfaceElevated,
+                    border = BorderStroke(1.dp, OutlineHighlight),
+                    modifier = Modifier
+                        .size(58.dp)
+                        .testTag("pause_resume_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = stringResource(
+                                if (isPaused) R.string.action_resume else R.string.action_pause
+                            ),
+                            tint = if (isPaused) StudioAmber else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
-                is RecordingState.Countdown -> {
-                    Text(
-                        text = recordingState.secondsRemaining.toString(),
-                        style = MaterialTheme.typography.displayLarge,
-                        color = OpticCyan
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                is RecordingState.Finalizing -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .padding(vertical = 8.dp)
-                            .size(36.dp),
-                        color = OpticCyan,
-                        strokeWidth = 3.dp
-                    )
-                    Text(
-                        text = "Writing MP4 to Movies/OpticRec…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                else -> {
-                    Text(
-                        text = "${resolvedConfig.width} × ${resolvedConfig.height}",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${resolvedConfig.fps} FPS · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                AnimatedVisibility(visible = isRecording) {
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (isPaused) onResumeClick() else onPauseClick()
-                        },
-                        shape = CircleShape,
-                        color = SurfaceElevated,
-                        border = BorderStroke(1.dp, OutlineHighlight),
-                        modifier = Modifier
-                            .size(58.dp)
-                            .testTag("pause_resume_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                contentDescription = stringResource(
-                                    if (isPaused) R.string.action_resume else R.string.action_pause
-                                ),
-                                tint = if (isPaused) StudioAmber else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(28.dp)
-                            )
+            val shutterDesc = when {
+                isCountdown -> stringResource(R.string.action_cancel_countdown)
+                isRecording -> stringResource(R.string.action_stop_recording)
+                else -> stringResource(R.string.action_start_recording)
+            }
+            Box(
+                modifier = Modifier
+                    .size(122.dp)
+                    .drawBehind {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val outerR = size.minDimension / 2f - 1.dp.toPx()
+                        val innerTickR = outerR - 5.dp.toPx()
+                        val tickColor = if (isRecording) {
+                            RecordCrimson.copy(alpha = 0.50f)
+                        } else {
+                            OutlineHighlight.copy(alpha = 0.90f)
                         }
-                    }
-                }
-
-                val shutterDesc = when {
-                    isCountdown -> stringResource(R.string.action_cancel_countdown)
-                    isRecording -> stringResource(R.string.action_stop_recording)
-                    else -> stringResource(R.string.action_start_recording)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(116.dp)
-                        .drawBehind {
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val outerR = size.minDimension / 2f - 1.dp.toPx()
-                            val innerTickR = outerR - 5.dp.toPx()
-                            val tickColor = if (isRecording) {
-                                RecordCrimson.copy(alpha = 0.45f)
-                            } else {
-                                OutlineHighlight.copy(alpha = 0.85f)
-                            }
-                            for (i in 0 until 36) {
-                                val angleRad = (i * 10.0) * (PI / 180.0)
-                                val major = i % 3 == 0
-                                val startR = if (major) innerTickR - 2.dp.toPx() else innerTickR
-                                val start = Offset(
+                        for (i in 0 until 36) {
+                            val angleRad = (i * 10.0) * (PI / 180.0)
+                            val major = i % 3 == 0
+                            val startR = if (major) innerTickR - 2.dp.toPx() else innerTickR
+                            drawLine(
+                                color = tickColor,
+                                start = Offset(
                                     x = center.x + (startR * cos(angleRad)).toFloat(),
                                     y = center.y + (startR * sin(angleRad)).toFloat()
-                                )
-                                val end = Offset(
+                                ),
+                                end = Offset(
                                     x = center.x + (outerR * cos(angleRad)).toFloat(),
                                     y = center.y + (outerR * sin(angleRad)).toFloat()
-                                )
-                                drawLine(
-                                    color = tickColor,
-                                    start = start,
-                                    end = end,
-                                    strokeWidth = if (major) 1.5.dp.toPx() else 1.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(94.dp)
-                            .clip(CircleShape)
-                            .background(AmoledBlack)
-                            .border(width = 3.dp, color = ringBorderColor, shape = CircleShape)
-                            .padding(7.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                enabled = !isFinalizing,
-                                role = Role.Button,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = RecordCrimson),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    when {
-                                        isCountdown -> onCancelCountdownClick()
-                                        isRecording -> onStopClick()
-                                        else -> onStartClick()
-                                    }
-                                }
-                            )
-                            .semantics { contentDescription = shutterDesc }
-                            .testTag("primary_record_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isCountdown) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(SurfaceBright),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(innerSize)
-                                    .clip(RoundedCornerShape(innerCorner))
-                                    .background(RecordCrimson)
+                                ),
+                                strokeWidth = if (major) 1.5.dp.toPx() else 1.dp.toPx(),
+                                cap = StrokeCap.Round
                             )
                         }
-                    }
-                }
-
-                AnimatedVisibility(visible = isRecording) {
-                    Spacer(modifier = Modifier.size(58.dp))
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = when {
-                    isCountdown -> "Tap to cancel"
-                    isFinalizing -> "Saving recording…"
-                    isRecording -> "Tap square to stop & save"
-                    else -> "Tap to start recording"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun LiveAudioLevelMeter(
-    level: Float,
-    isPaused: Boolean
-) {
-    val smoothLevel by animateFloatAsState(
-        targetValue = if (isPaused) 0f else level.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 110),
-        label = "audio_level"
-    )
-    Canvas(
-        modifier = Modifier
-            .width(156.dp)
-            .height(10.dp)
-    ) {
-        val barCount = 16
-        val gap = 3.dp.toPx()
-        val barWidth = (size.width - gap * (barCount - 1)) / barCount
-        val activeBars = (smoothLevel * barCount).toInt()
-        for (i in 0 until barCount) {
-            val isLit = i < activeBars
-            val barColor = when {
-                !isLit -> OutlineHairline
-                i >= 13 -> RecordCrimson
-                i >= 10 -> StudioAmber
-                else -> OpticCyan
-            }
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(x = i * (barWidth + gap), y = 2.dp.toPx()),
-                size = Size(width = barWidth, height = size.height - 4.dp.toPx()),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-            )
-        }
-    }
-}
-
-@Composable
-private fun ControlSectionHeader(
-    icon: ImageVector,
-    title: String,
-    badge: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = OpticCyan,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Text(
-            text = badge,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun <T> SegmentedPillRow(
-    options: List<T>,
-    selected: T,
-    enabled: Boolean,
-    labelProvider: (T) -> String,
-    tagPrefix: String,
-    onSelect: (T) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = AmoledBlack,
-        border = BorderStroke(1.dp, OutlineSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            options.forEachIndexed { index, item ->
-                val isSelected = item == selected
-                val bgColor by animateColorAsState(
-                    targetValue = if (isSelected) OpticCyan else Color.Transparent,
-                    label = "seg_bg"
-                )
-                val textColor by animateColorAsState(
-                    targetValue = if (isSelected) AmoledBlack else MaterialTheme.colorScheme.onSurfaceVariant,
-                    label = "seg_fg"
-                )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(bgColor)
+                        .size(96.dp)
+                        .clip(CircleShape)
+                        .background(AmoledBlack)
+                        .border(width = 3.dp, color = ringBorderColor, shape = CircleShape)
+                        .padding(7.dp)
+                        .clip(CircleShape)
                         .clickable(
-                            enabled = enabled,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(item) }
+                            enabled = !isFinalizing,
+                            role = Role.Button,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = true, color = RecordCrimson),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                when {
+                                    isCountdown -> onCancelCountdownClick()
+                                    isRecording -> onStopClick()
+                                    else -> onStartClick()
+                                }
+                            }
                         )
-                        .testTag("${tagPrefix}_$index"),
+                        .semantics { contentDescription = shutterDesc }
+                        .testTag("primary_record_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = labelProvider(item),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = textColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (isCountdown) {
+                        Box(
+                            modifier = Modifier
+                                .size(66.dp)
+                                .clip(CircleShape)
+                                .background(SurfaceBright),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(innerSize)
+                                .clip(RoundedCornerShape(innerCorner))
+                                .background(RecordCrimson)
+                        )
+                    }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun AudioSourceGrid(
-    selected: AudioSourceOption,
-    enabled: Boolean,
-    supportsInternalAudio: Boolean,
-    onSelect: (AudioSourceOption) -> Unit
-) {
-    val items = listOf(
-        Triple(AudioSourceOption.INTERNAL, Icons.Rounded.GraphicEq, supportsInternalAudio),
-        Triple(AudioSourceOption.INTERNAL_AND_MIC, Icons.Rounded.RecordVoiceOver, supportsInternalAudio),
-        Triple(AudioSourceOption.MIC, Icons.Rounded.Mic, true),
-        Triple(AudioSourceOption.MUTE, Icons.Rounded.VolumeOff, true)
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items.forEach { (option, icon, supported) ->
-            val isSelected = option == selected
-            val canClick = enabled && supported
-            val containerColor by animateColorAsState(
-                targetValue = if (isSelected) OpticCyanContainer else AmoledBlack,
-                label = "audio_bg"
-            )
-            val borderColor by animateColorAsState(
-                targetValue = if (isSelected) OpticCyan else OutlineSubtle,
-                label = "audio_border"
-            )
-            val contentColor by animateColorAsState(
-                targetValue = if (isSelected) OpticCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                label = "audio_fg"
-            )
-
-            Surface(
-                onClick = { if (canClick) onSelect(option) },
-                enabled = canClick,
-                shape = RoundedCornerShape(16.dp),
-                color = containerColor,
-                border = BorderStroke(1.dp, borderColor),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 66.dp)
-                    .testTag("audio_option_${option.name.lowercase()}")
-            ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = option.label,
-                        tint = contentColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Text(
-                        text = option.shortLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = contentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            AnimatedVisibility(visible = isRecording) {
+                Spacer(modifier = Modifier.size(58.dp))
             }
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = when {
+                isCountdown -> "Tap to cancel"
+                isFinalizing -> "Finalizing original-quality MP4…"
+                isRecording -> "Tap square to stop & save"
+                else -> "Tap to record"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

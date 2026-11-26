@@ -43,9 +43,9 @@ enum class CodecPreference(val label: String, val shortLabel: String) {
 }
 
 enum class BitrateQuality(val label: String, val bppMultiplier: Double) {
-    ADAPTIVE("Auto", 1.0),
-    HIGH("High", 1.35),
-    STUDIO("Ultra", 1.75)
+    ADAPTIVE("Original", 1.0),
+    HIGH("High", 1.25),
+    STUDIO("Master", 1.60)
 }
 
 enum class CountdownOption(val label: String, val seconds: Int) {
@@ -76,7 +76,8 @@ data class ResolvedEncoderConfig(
     val fps: Int,
     val bitrateBps: Int,
     val supportsVbr: Boolean,
-    val preferredProfile: Int?
+    val preferredProfile: Int?,
+    val maxComplexity: Int?
 )
 
 data class HardwareProfile(
@@ -86,6 +87,7 @@ data class HardwareProfile(
     val currentRefreshRateHz: Int,
     val maxRefreshRateHz: Int,
     val cpuAbi: String,
+    val isArm64V8a: Boolean,
     val deviceModel: String,
     val androidVersionLabel: String,
     val supportsInternalAudio: Boolean,

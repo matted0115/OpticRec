@@ -1,27 +1,17 @@
 # OpticRec
 
-High-FPS, AMOLED pitch-black screen recorder engineered for **Android 15**, **Samsung One UI 7**, **480 DPI**, and **ARMv8 (`arm64-v8a`)** hardware encoders.
+True AMOLED pixel-black (`#000000`), full-resolution **H.265 (HEVC)** screen recorder with mastering-grade **320 kbps 48 kHz internal audio**, exclusively engineered for **Android 15**, **Samsung One UI 7**, **480 DPI**, and **`arm64-v8a`** devices.
 
 ## Automatic GitHub APK Builds
 
-Every push to `main` / `master`, pull request, manual workflow dispatch, or `v*` git tag automatically builds a ready-to-install APK via `.github/workflows/build-apk.yml`.
+Every push to `main` / `master`, pull request, manual dispatch, or `v*` tag automatically builds an **`arm64-v8a`** APK via `.github/workflows/build-apk.yml` using modern Node 24 actions (`actions/checkout@v5`, `actions/setup-java@v5`, `gradle/actions/setup-gradle@v4`, `actions/upload-artifact@v4`).
 
 1. Push this repository to GitHub.
 2. Open the **Actions** tab → select the latest **Build OpticRec APK** run.
-3. Download the APK from the **Artifacts** section (or from **Releases** when pushing a tag like `v2.0.0`).
+3. Download the APK from **Artifacts** (or from **Releases** when pushing a `v*` tag).
 
-## Seamless In-Place Updates (No Uninstall Needed)
+## Seamless In-Place Updates (No Uninstall Required)
 
-OpticRec is configured so every new build installs directly over the previous version without uninstalling:
-
-- **Persistent Signing Certificate**: GitHub Actions decodes the repository's `debug.keystore.base64` before building, guaranteeing the exact same cryptographic signature across all CI builds and AI Studio builds.
-- **Stable Application ID**: `com.aistudio.opticrec.vxkqzm` remains fixed across releases.
-- **Monotonic Version Code**: Each GitHub Actions run automatically increments `versionCode` (`100 + GITHUB_RUN_NUMBER`).
-
-### Optional: Custom Release Keystore Signing
-
-To also build a Google Play release-signed APK automatically on GitHub Actions, add these three secrets in **Settings → Secrets and variables → Actions**:
-
-- `RELEASE_KEYSTORE_BASE64`: Base64-encoded `.jks` keystore (`base64 -w 0 my-upload-key.jks`)
-- `STORE_PASSWORD`: Keystore password
-- `KEY_PASSWORD`: Key password for alias `upload`
+- **Persistent Signing Certificate**: GitHub Actions decodes `debug.keystore.base64` on every run so every APK carries the exact same signature.
+- **Stable Application ID**: `com.aistudio.opticrec.vxkqzm` never changes.
+- **Monotonic Version Code**: Every run increments `versionCode` (`100 + GITHUB_RUN_NUMBER`).

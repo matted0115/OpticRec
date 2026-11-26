@@ -133,40 +133,48 @@ fun HardwareSpecsSheet(
                         detail = resolved.codecName.ifBlank { resolved.mimeType }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    val isExactNative =
+                        (resolved.width == profile.nativeWidth && resolved.height == profile.nativeHeight) ||
+                        (resolved.width == profile.nativeHeight && resolved.height == profile.nativeWidth)
                     SpecRow(
                         icon = Icons.Rounded.Smartphone,
                         label = "Capture Resolution",
                         value = "${resolved.width} × ${resolved.height}",
-                        detail = "Native ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · BT.709"
+                        detail = if (isExactNative) {
+                            "1:1 Native Pixel Match · ${profile.densityDpi} DPI · Full-Range BT.709"
+                        } else {
+                            "Native ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · Full-Range BT.709"
+                        }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Speed,
                         label = "Frame Rate & Bitrate",
                         value = "${resolved.fps} FPS · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
-                        detail = "Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz) · ${if (resolved.supportsVbr) "VBR" else "CBR"}"
+                        detail = "Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz) · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Memory,
                         label = "Architecture & OS",
-                        value = profile.cpuAbi.uppercase(),
-                        detail = "${profile.deviceModel} · ${profile.androidVersionLabel}"
+                        value = if (profile.isArm64V8a) "ARM64-V8A EXCLUSIVE" else profile.cpuAbi.uppercase(),
+                        detail = "${profile.deviceModel} · ${profile.androidVersionLabel}",
+                        valueColor = if (profile.isArm64V8a) StudioEmerald else MaterialTheme.colorScheme.onSurface
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.DeveloperBoard,
                         label = "Capture Pipeline",
                         value = "Zero-Copy Surface",
-                        detail = "GPU VirtualDisplay → Hardware MediaCodec · WakeLock Protected"
+                        detail = "1:1 GPU VirtualDisplay → Hardware HEVC · WakeLock Protected"
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.GraphicEq,
                         label = "Audio Engine",
-                        value = "AAC-LC 48 kHz · 192 kbps",
+                        value = "AAC-LC 48 kHz · 320 kbps",
                         detail = if (profile.supportsInternalAudio) {
-                            "Internal AudioPlaybackCapture + Dual-Thread Mic Mixer"
+                            "Stereo Internal AudioPlaybackCapture + Dual-Thread Mic Mixer"
                         } else {
                             "Requires Android 10+ for internal audio"
                         }
