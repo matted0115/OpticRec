@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OpticRec" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/amoled_black</item>
+    </style>
+</resources>

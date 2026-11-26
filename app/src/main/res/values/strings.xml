@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">OpticRec</string>
+    <string name="tile_record_label">OpticRec</string>
+    <string name="tile_state_recording">Recording</string>
+    <string name="tile_state_paused">Paused</string>
+    <string name="tile_state_ready">Tap to record</string>
+
+    <!-- Navigation -->
+    <string name="nav_capture">Capture</string>
+    <string name="nav_library">Library</string>
+
+    <!-- Capture Screen -->
+    <string name="status_ready">READY</string>
+    <string name="status_recording">LIVE RECORDING</string>
+    <string name="status_paused">PAUSED</string>
+    <string name="status_finalizing">FINALIZING MP4…</string>
+    <string name="status_countdown">STARTING IN</string>
+
+    <string name="action_start_recording">Start Recording</string>
+    <string name="action_stop_recording">Stop Recording</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_cancel_countdown">Cancel</string>
+
+    <!-- Settings Sections -->
+    <string name="label_frame_rate">Frame Rate</string>
+    <string name="label_audio_source">Audio Capture</string>
+    <string name="label_resolution">Resolution</string>
+    <string name="label_orientation">Orientation</string>
+    <string name="label_encoder">Hardware Encoder</string>
+    <string name="label_quality">Bitrate Quality</string>
+    <string name="label_countdown">Countdown</string>
+    <string name="label_auto_minimize">Auto-minimize on start</string>
+    <string name="desc_auto_minimize">Switch to home screen when recording starts</string>
+    <string name="label_advanced_options">Encoder &amp; Capture</string>
+
+    <!-- Notification -->
+    <string name="notif_channel_name">Screen Recording</string>
+    <string name="notif_channel_desc">Live status and controls during screen recording</string>
+    <string name="notif_title_recording">OpticRec · Recording</string>
+    <string name="notif_title_paused">OpticRec · Paused</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_stop">Stop</string>
+
+    <!-- Library -->
+    <string name="library_title">Recordings</string>
+    <string name="library_empty_title">No captures yet</string>
+    <string name="library_empty_subtitle">Full-resolution MP4 recordings are saved directly to Movies/OpticRec.</string>
+    <string name="library_start_cta">Start Recording</string>
+    <string name="action_play">Play</string>
+    <string name="action_share">Share</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_open_external">Open in Gallery</string>
+    <string name="action_rewind">Rewind 5 seconds</string>
+    <string name="action_forward">Forward 5 seconds</string>
+    <string name="dialog_delete_title">Delete recording?</string>
+    <string name="dialog_delete_message">This video will be permanently removed from your device.</string>
+    <string name="dialog_rename_title">Rename recording</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+
+    <!-- Hardware Diagnostics Sheet -->
+    <string name="hw_sheet_title">Hardware Engine</string>
+    <string name="hw_sheet_subtitle">Android 15 · One UI 7 · 480 DPI · ARMv8</string>
+
+    <!-- Permissions & Errors -->
+    <string name="error_capture_cancelled">Screen capture permission was not granted.</string>
+    <string name="error_audio_permission_needed">Audio permission denied. Recording in Silent mode.</string>
+    <string name="error_low_storage">Low device storage. Free up space before recording.</string>
+    <string name="msg_recording_saved">Saved to Movies/OpticRec</string>
+</resources>

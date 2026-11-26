@@ -1,0 +1,247 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeveloperBoard
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.model.HardwareProfile
+import com.example.model.ResolvedEncoderConfig
+import com.example.ui.theme.AmoledBlack
+import com.example.ui.theme.OpticCyan
+import com.example.ui.theme.OutlineHairline
+import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.StudioEmerald
+import com.example.ui.theme.SurfaceCard
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HardwareSpecsSheet(
+    profile: HardwareProfile,
+    resolved: ResolvedEncoderConfig,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = AmoledBlack,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.hw_sheet_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.hw_sheet_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = StudioEmerald,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (resolved.isHardwareAccelerated) "HW GPU" else "ACTIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioEmerald
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SurfaceCard,
+                border = BorderStroke(1.dp, OutlineHairline)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    SpecRow(
+                        icon = Icons.Rounded.HighQuality,
+                        label = "Active Video Codec",
+                        value = resolved.codecDisplayLabel,
+                        detail = resolved.codecName.ifBlank { resolved.mimeType }
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = OutlineSubtle
+                    )
+                    SpecRow(
+                        icon = Icons.Rounded.Smartphone,
+                        label = "Capture Resolution",
+                        value = "${resolved.width} × ${resolved.height}",
+                        detail = "Native ${profile.nativeWidth}×${profile.nativeHeight} · ${profile.densityDpi} DPI · BT.709"
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = OutlineSubtle
+                    )
+                    SpecRow(
+                        icon = Icons.Rounded.Speed,
+                        label = "Frame Rate & Bitrate",
+                        value = "${resolved.fps} FPS · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
+                        detail = "Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz) · ${if (resolved.supportsVbr) "VBR" else "CBR"}"
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = OutlineSubtle
+                    )
+                    SpecRow(
+                        icon = Icons.Rounded.Memory,
+                        label = "Architecture & OS",
+                        value = profile.cpuAbi.uppercase(),
+                        detail = "${profile.deviceModel} · ${profile.androidVersionLabel}"
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = OutlineSubtle
+                    )
+                    SpecRow(
+                        icon = Icons.Rounded.DeveloperBoard,
+                        label = "Capture Pipeline",
+                        value = "Zero-Copy Surface",
+                        detail = "Direct GPU VirtualDisplay → Hardware MediaCodec · Sync-Frame Pause"
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = OutlineSubtle
+                    )
+                    SpecRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        label = "Audio Engine",
+                        value = "AAC-LC 48 kHz · 192 kbps",
+                        detail = if (profile.supportsInternalAudio) {
+                            "Internal AudioPlaybackCapture + Mic NoiseSuppressor"
+                        } else {
+                            "Requires Android 10+ for internal audio"
+                        }
+                    )
+                    if (profile.freeStorageBytes > 0L) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            color = OutlineSubtle
+                        )
+                        SpecRow(
+                            icon = Icons.Rounded.Storage,
+                            label = "Available Storage",
+                            value = Formatters.formatFileSize(profile.freeStorageBytes),
+                            detail = "Auto-saves directly to Movies/OpticRec"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpecRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    detail: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = OpticCyan,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+            )
+        }
+    }
+}

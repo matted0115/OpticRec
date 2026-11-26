@@ -1,0 +1,6 @@
+{
+  "name": "OpticRec",
+  "description": "Professional high-FPS screen recorder with native full-resolution capture, internal audio recording, and adaptive hardware video encoding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
