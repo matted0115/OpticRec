@@ -187,25 +187,34 @@ class ScreenRecordingEngine(
             val codecSurface = inputSurface
                 ?: throw IllegalStateException("Video encoder input surface missing")
 
-            // Start zero-copy GPU CFR frame pacer (guarantees locked 60/90 FPS + optional 90° GPU rotation)
-            val vdTargetSurface: Surface = runCatching {
-                val pacer = GlSurfaceFramePacer(
-                    codecInputSurface = codecSurface,
-                    captureWidth = actualWidth,
-                    captureHeight = actualHeight,
-                    encoderWidth = actualEncoderWidth,
-                    encoderHeight = actualEncoderHeight,
-                    targetFps = actualFps,
-                    rotationDegrees = actualRotationDegrees
-                )
-                val surface = pacer.start()
-                glPacer = pacer
-                usingGlPacer = true
-                surface
-            }.onFailure { err ->
-                Log.w(TAG, "GL CFR pacer unavailable, falling back to direct surface: ${err.message}")
+            // Zero-lag native architecture:
+            // - When rotationDegrees == 0: attach VirtualDisplay DIRECTLY to MediaCodec.createInputSurface()
+            //   (ZERO OpenGL ES overhead, ZERO extra GPU render pass, 100% pixel-identical frames, zero lag).
+            // - When rotationDegrees != 0 (portrait 1:1 onto landscape-only hardware VPU): use the
+            //   event-driven GL rotator which sleeps with 0% GPU until SurfaceFlinger produces a new frame.
+            val vdTargetSurface: Surface = if (actualRotationDegrees != 0) {
+                runCatching {
+                    val pacer = GlSurfaceFramePacer(
+                        codecInputSurface = codecSurface,
+                        captureWidth = actualWidth,
+                        captureHeight = actualHeight,
+                        encoderWidth = actualEncoderWidth,
+                        encoderHeight = actualEncoderHeight,
+                        targetFps = actualFps,
+                        rotationDegrees = actualRotationDegrees
+                    )
+                    val surface = pacer.start()
+                    glPacer = pacer
+                    usingGlPacer = true
+                    surface
+                }.onFailure { err ->
+                    Log.w(TAG, "Event-driven GL rotator unavailable, using direct surface: ${err.message}")
+                    usingGlPacer = false
+                }.getOrElse {
+                    codecSurface
+                }
+            } else {
                 usingGlPacer = false
-            }.getOrElse {
                 codecSurface
             }
 
@@ -457,7 +466,14 @@ class ScreenRecordingEngine(
             )
         }
 
-        // Tier 5: If vendor HAL strictly rejects KEY_FRAME_RATE=90 in configure(), step cleanly to 60 FPS
+        // Tier 5: If vendor HAL strictly rejects 120/90 in configure(), step cleanly 120 -> 90 -> 60
+        if (configured == null && fps > 90) {
+            configured = tryConfigureNamed(
+                w = encW, h = encH, formatFps = 90, operatingFps = 90, bitrate = bitrate,
+                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
+                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
+            )?.also { actualFps = 90 }
+        }
         if (configured == null && fps > 60) {
             configured = tryConfigureNamed(
                 w = encW, h = encH, formatFps = 60, operatingFps = fps, bitrate = bitrate,
@@ -663,6 +679,12 @@ class ScreenRecordingEngine(
                 setInteger(MediaFormat.KEY_OPERATING_RATE, operatingFps)
                 setInteger(MediaFormat.KEY_CAPTURE_RATE, formatFps)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
+                // On direct zero-copy surface mode (0° rotation), let GraphicBufferSource repeat
+                // the cached buffer handle ONLY on completely static screens (zero GPU overhead)
+                // so active motion runs at full native 60/90/120 Hz and static segments stay smooth.
+                if (actualRotationDegrees == 0) {
+                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                }
             }
 
             if (disableBFrames && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -781,6 +803,7 @@ class ScreenRecordingEngine(
         }
 
         return configureAacEncoder(AUDIO_BITRATE_BPS, bufferSize)
+            || configureAacEncoder(256_000, bufferSize)
             || configureAacEncoder(192_000, bufferSize)
             || run {
                 runCatching { internalAudioRecord?.release() }

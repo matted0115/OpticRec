@@ -5,7 +5,8 @@ import android.net.Uri
 enum class FpsOption(val label: String, val targetFps: Int?) {
     AUTO("Auto", null),
     FPS_60("60 FPS", 60),
-    FPS_90("90 FPS", 90)
+    FPS_90("90 FPS", 90),
+    FPS_120("120 FPS", 120)
 }
 
 enum class AudioSourceOption(val label: String, val shortLabel: String) {
@@ -25,7 +26,7 @@ enum class AudioSourceOption(val label: String, val shortLabel: String) {
 }
 
 enum class ResolutionOption(val label: String, val shortLabel: String) {
-    NATIVE_FULL("Full Native", "Native"),
+    NATIVE_FULL("Original Native", "Original"),
     FHD_1080("1080p FHD", "1080p"),
     HD_720("720p HD", "720p"),
     SD_540("540p Compact", "540p")
@@ -38,20 +39,19 @@ enum class OrientationOption(val label: String) {
 }
 
 enum class CodecPreference(val label: String, val shortLabel: String) {
-    AUTO("Auto (Fastest HW)", "Auto"),
+    AUTO("Auto (Best HW)", "Auto"),
     AVC_H264("H.264 (AVC)", "H.264"),
     HEVC_H265("H.265 (HEVC)", "H.265")
 }
 
 /**
- * Distinct, encoder-aware bitrate tiers that scale cleanly below and up to the
- * hardware encoder's sustainable bitrate ceiling so every setting produces a
- * genuine bitrate difference without starving the hardware VPU at 60/90 FPS.
+ * Distinct, encoder-aware bitrate tiers that scale up to the hardware encoder's
+ * sustainable ceiling for visually lossless original video quality.
  */
 enum class BitrateQuality(val label: String, val ceilingFraction: Double) {
-    STANDARD("Standard", 0.38),
-    HIGH("High", 0.60),
-    ADAPTIVE("Original", 0.80),
+    STANDARD("Balanced", 0.45),
+    HIGH("High", 0.68),
+    ADAPTIVE("Original", 0.88),
     STUDIO("Master", 1.00)
 }
 
@@ -93,7 +93,10 @@ data class ResolvedEncoderConfig(
     val maxSupportedHeight: Int,
     val widthAlignment: Int,
     val heightAlignment: Int
-)
+) {
+    val isDirectZeroCopy: Boolean
+        get() = rotationDegrees == 0
+}
 
 data class HardwareProfile(
     val nativeWidth: Int,

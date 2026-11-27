@@ -23,21 +23,24 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.LockSupport
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 
 /**
- * Zero-copy, zero-lag OpenGL ES 2.0 + EGL14 Constant Frame Rate (CFR) Surface Frame Pacer.
+ * Event-driven, zero-lag OpenGL ES 2.0 + EGL14 Surface Rotator.
  *
- * Engineered for zero device lag and pixel-identical quality:
- * 1. Runs at standard foreground-friendly thread priority (never URGENT_DISPLAY) and uses pure
- *    hrtimer LockSupport.parkNanos() with ZERO CPU spin-wait loops — foreground apps, games, and
- *    SurfaceFlinger NEVER freeze or stutter while recording.
- * 2. Uses GL_NEAREST sampling when capture and encoder dimensions match 1:1 (including 90° rotation)
- *    so UI text, icons, and thin edges remain 100% pixel-identical without bilinear softening.
- *    Uses GL_LINEAR only when hardware downscaling is active.
- * 3. Emits drift-free monotonic 60/90 FPS timestamps anchored to wall clock so recorded videos
- *    achieve true sustained target FPS without 40–45 FPS static-screen drops.
+ * Used ONLY when a portrait display is captured onto a landscape-oriented hardware VPU
+ * (rotationDegrees == 90 + MP4 orientationHint=90) to unlock 1:1 native resolution without
+ * downscaling. Direct 0° recordings bypass this class entirely and feed VirtualDisplay
+ * straight into MediaCodec.createInputSurface() with 0% GPU overhead.
+ *
+ * Event-driven zero-lag design:
+ * - Sleeps cleanly on a Condition until SurfaceFlinger actually delivers a new frame
+ *   (or a lightweight idle keepalive interval elapses) — ZERO spin-loops, ZERO redundant
+ *   static-screen GPU flooding, ZERO device screen lag or freezes.
+ * - Uses GL_NEAREST on 1:1 pixel matches so UI text and icons remain 100% razor-sharp.
+ * - Preserves exact monotonic, pause-compensated frame timestamps.
  */
 internal class GlSurfaceFramePacer(
     private val codecInputSurface: Surface,
@@ -49,9 +52,12 @@ internal class GlSurfaceFramePacer(
     private val rotationDegrees: Int
 ) {
     companion object {
-        private const val TAG = "OpticRecGlPacer"
+        private const val TAG = "OpticRecGlRotator"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
-        private const val FIRST_FRAME_WAIT_MS = 450L
+        private const val FIRST_FRAME_WAIT_MS = 500L
+        // Gentle idle keepalive (100ms) keeps video players smooth during completely static screens
+        // without spamming the GPU or starving foreground apps
+        private const val IDLE_KEEPALIVE_NS = 100_000_000L
 
         private const val VERTEX_SHADER = """
             attribute vec4 aPosition;
@@ -81,7 +87,6 @@ internal class GlSurfaceFramePacer(
             1f, 1f
         )
 
-        // Direct 0° mapping (BL, BR, TL, TR)
         private val TEX_COORDS_0 = floatArrayOf(
             0f, 0f,
             1f, 0f,
@@ -100,8 +105,11 @@ internal class GlSurfaceFramePacer(
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
-    private val frameAvailable = AtomicBoolean(false)
-    private val firstFrameReceived = AtomicBoolean(false)
+
+    private val signalLock = ReentrantLock()
+    private val frameSignal = signalLock.newCondition()
+    @Volatile private var hasPendingFrame = false
+    @Volatile private var firstFrameReceived = false
 
     private var pacerThread: Thread? = null
     private var callbackThread: HandlerThread? = null
@@ -126,8 +134,7 @@ internal class GlSurfaceFramePacer(
         val readyLatch = CountDownLatch(1)
         val initError = AtomicReference<Throwable?>(null)
 
-        pacerThread = thread(name = "OpticRec-GlPacer") {
-            // Keep at DEFAULT priority so foreground app UI / RenderThread / SurfaceFlinger NEVER lag
+        pacerThread = thread(name = "OpticRec-GlRotator") {
             Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
             var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
             var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -181,7 +188,6 @@ internal class GlSurfaceFramePacer(
                 if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                     throw IllegalStateException("eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
                 }
-                // Offscreen encoder surface must never stall waiting for display VSync
                 EGL14.eglSwapInterval(eglDisplay, 0)
 
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
@@ -207,8 +213,11 @@ internal class GlSurfaceFramePacer(
                 val st = SurfaceTexture(oesTextureId).apply {
                     setDefaultBufferSize(captureWidth, captureHeight)
                     setOnFrameAvailableListener({
-                        frameAvailable.set(true)
-                        firstFrameReceived.set(true)
+                        signalLock.withLock {
+                            hasPendingFrame = true
+                            firstFrameReceived = true
+                            frameSignal.signalAll()
+                        }
                     }, cbHandler)
                 }
                 surfaceTexture = st
@@ -217,7 +226,7 @@ internal class GlSurfaceFramePacer(
 
                 readyLatch.countDown()
 
-                runPacerLoop(
+                runEventDrivenLoop(
                     eglDisplay = eglDisplay,
                     eglSurface = eglSurface,
                     surfaceTexture = st,
@@ -232,7 +241,7 @@ internal class GlSurfaceFramePacer(
                     texMatrix = texMatrix
                 )
             } catch (t: Throwable) {
-                Log.e(TAG, "GL frame pacer error", t)
+                Log.e(TAG, "GL surface rotator error", t)
                 initError.set(t)
                 readyLatch.countDown()
             } finally {
@@ -274,7 +283,7 @@ internal class GlSurfaceFramePacer(
         val err = initError.get()
         if (!ready || err != null) {
             stop()
-            throw (err ?: IllegalStateException("Timed out initializing GL frame pacer"))
+            throw (err ?: IllegalStateException("Timed out initializing GL surface rotator"))
         }
 
         return virtualDisplaySurface
@@ -283,18 +292,23 @@ internal class GlSurfaceFramePacer(
 
     fun setPaused(isPaused: Boolean) {
         paused.set(isPaused)
+        signalLock.withLock {
+            frameSignal.signalAll()
+        }
     }
 
     fun stop() {
         running.set(false)
+        signalLock.withLock {
+            frameSignal.signalAll()
+        }
         pacerThread?.let { thread ->
-            LockSupport.unpark(thread)
             runCatching { thread.join(1500L) }
         }
         pacerThread = null
     }
 
-    private fun runPacerLoop(
+    private fun runEventDrivenLoop(
         eglDisplay: EGLDisplay,
         eglSurface: EGLSurface,
         surfaceTexture: SurfaceTexture,
@@ -309,22 +323,19 @@ internal class GlSurfaceFramePacer(
         texMatrix: FloatArray
     ) {
         val safeFps = targetFps.coerceIn(30, 120)
-        val frameIntervalNs = 1_000_000_000L / safeFps
+        // Minimum spacing prevents exceeding target FPS on higher-Hz panels while preserving full smoothness
+        val minIntervalNs = (1_000_000_000L / safeFps) * 85L / 100L
 
-        val firstWaitDeadlineNs = SystemClock.elapsedRealtimeNanos() + FIRST_FRAME_WAIT_MS * 1_000_000L
-        while (running.get() && !firstFrameReceived.get() &&
-            SystemClock.elapsedRealtimeNanos() < firstWaitDeadlineNs
-        ) {
-            LockSupport.parkNanos(3_000_000L)
-        }
-        if (!running.get()) return
-
-        if (frameAvailable.compareAndSet(true, false)) {
-            runCatching {
-                surfaceTexture.updateTexImage()
-                surfaceTexture.getTransformMatrix(texMatrix)
+        // Wait cleanly for first frame from VirtualDisplay
+        val firstDeadlineNs = SystemClock.elapsedRealtimeNanos() + FIRST_FRAME_WAIT_MS * 1_000_000L
+        signalLock.withLock {
+            while (running.get() && !firstFrameReceived) {
+                val waitNs = firstDeadlineNs - SystemClock.elapsedRealtimeNanos()
+                if (waitNs <= 0L) break
+                runCatching { frameSignal.awaitNanos(waitNs) }
             }
         }
+        if (!running.get()) return
 
         GLES20.glViewport(0, 0, encoderWidth, encoderHeight)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
@@ -345,24 +356,32 @@ internal class GlSurfaceFramePacer(
         GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texBuf)
 
         val sessionStartWallNs = SystemClock.elapsedRealtimeNanos()
-        // Positive CLOCK_MONOTONIC base so vendor EGL drivers never treat 0L as auto-timestamp
         val basePtsNs = System.nanoTime().coerceAtLeast(1_000_000_000L)
-        var frameIndex = 0L
         var totalPausedNs = 0L
         var pauseStartedNs = -1L
+        var lastDrawWallNs = 0L
+        var lastPtsNs = basePtsNs - 1L
 
         while (running.get()) {
             if (paused.get()) {
                 if (pauseStartedNs < 0L) {
                     pauseStartedNs = SystemClock.elapsedRealtimeNanos()
                 }
-                if (frameAvailable.compareAndSet(true, false)) {
+                var drainWhilePaused = false
+                signalLock.withLock {
+                    if (hasPendingFrame) {
+                        hasPendingFrame = false
+                        drainWhilePaused = true
+                    } else if (running.get() && paused.get()) {
+                        runCatching { frameSignal.awaitNanos(50_000_000L) }
+                    }
+                }
+                if (drainWhilePaused) {
                     runCatching {
                         surfaceTexture.updateTexImage()
                         surfaceTexture.getTransformMatrix(texMatrix)
                     }
                 }
-                LockSupport.parkNanos(12_000_000L)
                 continue
             }
 
@@ -371,41 +390,38 @@ internal class GlSurfaceFramePacer(
                 pauseStartedNs = -1L
             }
 
-            // Pure hrtimer park — ZERO busy-spin CPU usage so foreground apps never lag or freeze
-            val targetWallNs = sessionStartWallNs + totalPausedNs + frameIndex * frameIntervalNs
-            val remainingNs = targetWallNs - SystemClock.elapsedRealtimeNanos()
-            if (remainingNs > 500_000L) {
-                // While waiting for the next pacing slot, keep VirtualDisplay's SurfaceTexture
-                // drained if a newer screen frame arrives so SurfaceFlinger never stalls
-                if (frameAvailable.compareAndSet(true, false)) {
-                    runCatching {
-                        surfaceTexture.updateTexImage()
-                        surfaceTexture.getTransformMatrix(texMatrix)
-                    }
+            var gotNewFrame = false
+            signalLock.withLock {
+                if (!hasPendingFrame && running.get() && !paused.get()) {
+                    runCatching { frameSignal.awaitNanos(IDLE_KEEPALIVE_NS) }
                 }
-                val afterDrainNs = targetWallNs - SystemClock.elapsedRealtimeNanos()
-                if (afterDrainNs > 200_000L) {
-                    LockSupport.parkNanos(afterDrainNs)
+                if (hasPendingFrame) {
+                    hasPendingFrame = false
+                    gotNewFrame = true
                 }
             }
             if (!running.get() || paused.get()) continue
 
-            if (frameAvailable.compareAndSet(true, false)) {
+            if (gotNewFrame) {
                 runCatching {
                     surfaceTexture.updateTexImage()
                     surfaceTexture.getTransformMatrix(texMatrix)
                 }
+            } else if (!firstFrameReceived) {
+                continue
             }
 
-            // Keep video timeline strictly aligned with real wall-clock active elapsed time
-            val activeElapsedNs = (SystemClock.elapsedRealtimeNanos() - sessionStartWallNs - totalPausedNs)
-                .coerceAtLeast(0L)
-            val expectedFrameIndex = activeElapsedNs / frameIntervalNs
-            if (expectedFrameIndex > frameIndex + 2L) {
-                frameIndex = expectedFrameIndex
+            val nowWallNs = SystemClock.elapsedRealtimeNanos()
+            if (gotNewFrame && lastDrawWallNs > 0L && (nowWallNs - lastDrawWallNs) < minIntervalNs) {
+                // Respect user's explicit FPS cap without stalling the VirtualDisplay queue
+                continue
             }
+            lastDrawWallNs = nowWallNs
 
-            val ptsNs = basePtsNs + frameIndex * frameIntervalNs
+            val activeElapsedNs = (nowWallNs - sessionStartWallNs - totalPausedNs).coerceAtLeast(0L)
+            val ptsNs = (basePtsNs + activeElapsedNs).coerceAtLeast(lastPtsNs + 1_000L)
+            lastPtsNs = ptsNs
+
             GLES20.glUniformMatrix4fv(matrixLoc, 1, false, texMatrix, 0)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -417,7 +433,6 @@ internal class GlSurfaceFramePacer(
                 }
                 break
             }
-            frameIndex++
         }
     }
 

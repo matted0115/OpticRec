@@ -143,13 +143,13 @@ fun HardwareSpecsSheet(
                         value = "${resolved.width} × ${resolved.height}",
                         detail = when {
                             isExactNative && resolved.rotationDegrees == 90 ->
-                                "1:1 Pixel-Exact via GPU 90° Rotation (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709 SDR"
+                                "1:1 Original Native via Event-Driven 90° HW (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709"
                             isExactNative ->
-                                "1:1 Pixel-Exact Native · BT.709 SDR Original Color"
+                                "1:1 Original Native · Direct Zero-Copy Surface · BT.709"
                             resolved.isDownscaledByHardwareLimit ->
-                                "Hardware encoder silicon ceiling is ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight}; exact aspect ratio preserved"
+                                "Hardware VPU ceiling is ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight}; exact aspect ratio preserved"
                             else ->
-                                "Scaled Output · BT.709 SDR Original Color"
+                                "Scaled Output · Direct Zero-Copy Surface · BT.709"
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
@@ -163,8 +163,8 @@ fun HardwareSpecsSheet(
                     SpecRow(
                         icon = Icons.Rounded.Speed,
                         label = "Frame Rate & Bitrate",
-                        value = "${resolved.fps} FPS CFR · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
-                        detail = "Zero-Copy GPU EGL Frame Pacer · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
+                        value = "${resolved.fps} FPS · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
+                        detail = "${if (resolved.isDirectZeroCopy) "Direct Surface (0% GPU)" else "Event-Driven 90° GPU"} · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(

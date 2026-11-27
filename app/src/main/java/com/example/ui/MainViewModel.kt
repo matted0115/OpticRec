@@ -37,7 +37,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,10 +62,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val hardwareProfile: StateFlow<HardwareProfile> = _hardwareProfile.asStateFlow()
 
-    // Recomputes off-main-thread on EITHER settings change OR screen rotation/hardware refresh
+    private data class DisplayGeometryKey(
+        val width: Int,
+        val height: Int,
+        val densityDpi: Int,
+        val currentHz: Int,
+        val maxHz: Int
+    )
+
+    // Recomputes off-main-thread ONLY when settings or actual display geometry/Hz change (0ms on resume)
     val resolvedConfig: StateFlow<ResolvedEncoderConfig> = combine(
         settings,
         hardwareProfile
+            .map {
+                DisplayGeometryKey(
+                    width = it.nativeWidth,
+                    height = it.nativeHeight,
+                    densityDpi = it.densityDpi,
+                    currentHz = it.currentRefreshRateHz,
+                    maxHz = it.maxRefreshRateHz
+                )
+            }
+            .distinctUntilChanged()
     ) { currentSettings, _ ->
         HardwareEncoderDetector.resolveConfig(appContext, currentSettings)
     }.flowOn(Dispatchers.Default).stateIn(
@@ -213,7 +233,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshRecordings() {
         viewModelScope.launch {
-            _isLoadingRecordings.value = true
+            if (_recordings.value.isEmpty()) {
+                _isLoadingRecordings.value = true
+            }
             _recordings.value = recordingsRepo.loadRecordings()
             _isLoadingRecordings.value = false
         }
