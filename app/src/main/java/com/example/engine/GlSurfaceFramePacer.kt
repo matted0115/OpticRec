@@ -55,9 +55,6 @@ internal class GlSurfaceFramePacer(
         private const val TAG = "OpticRecGlRotator"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val FIRST_FRAME_WAIT_MS = 500L
-        // Gentle idle keepalive (100ms) keeps video players smooth during completely static screens
-        // without spamming the GPU or starving foreground apps
-        private const val IDLE_KEEPALIVE_NS = 100_000_000L
 
         private const val VERTEX_SHADER = """
             attribute vec4 aPosition;
@@ -323,8 +320,7 @@ internal class GlSurfaceFramePacer(
         texMatrix: FloatArray
     ) {
         val safeFps = targetFps.coerceIn(30, 120)
-        // Minimum spacing prevents exceeding target FPS on higher-Hz panels while preserving full smoothness
-        val minIntervalNs = (1_000_000_000L / safeFps) * 85L / 100L
+        val frameIntervalNs = 1_000_000_000L / safeFps
 
         // Wait cleanly for first frame from VirtualDisplay
         val firstDeadlineNs = SystemClock.elapsedRealtimeNanos() + FIRST_FRAME_WAIT_MS * 1_000_000L
@@ -359,7 +355,7 @@ internal class GlSurfaceFramePacer(
         val basePtsNs = System.nanoTime().coerceAtLeast(1_000_000_000L)
         var totalPausedNs = 0L
         var pauseStartedNs = -1L
-        var lastDrawWallNs = 0L
+        var nextSlotWallNs = sessionStartWallNs
         var lastPtsNs = basePtsNs - 1L
 
         while (running.get()) {
@@ -386,39 +382,58 @@ internal class GlSurfaceFramePacer(
             }
 
             if (pauseStartedNs >= 0L) {
-                totalPausedNs += (SystemClock.elapsedRealtimeNanos() - pauseStartedNs).coerceAtLeast(0L)
+                val pausedDelta = (SystemClock.elapsedRealtimeNanos() - pauseStartedNs).coerceAtLeast(0L)
+                totalPausedNs += pausedDelta
+                nextSlotWallNs += pausedDelta
                 pauseStartedNs = -1L
             }
 
-            var gotNewFrame = false
-            signalLock.withLock {
-                if (!hasPendingFrame && running.get() && !paused.get()) {
-                    runCatching { frameSignal.awaitNanos(IDLE_KEEPALIVE_NS) }
+            // Wait cleanly until next target frame slot, waking immediately to drain SurfaceTexture
+            // if a newer frame arrives so SurfaceFlinger NEVER blocks or stalls.
+            var nowNs = SystemClock.elapsedRealtimeNanos()
+            while (running.get() && !paused.get() && nowNs < nextSlotWallNs) {
+                var drainNow = false
+                signalLock.withLock {
+                    if (hasPendingFrame) {
+                        hasPendingFrame = false
+                        drainNow = true
+                    } else {
+                        val waitNs = nextSlotWallNs - SystemClock.elapsedRealtimeNanos()
+                        if (waitNs > 300_000L) {
+                            runCatching { frameSignal.awaitNanos(waitNs) }
+                        }
+                    }
                 }
-                if (hasPendingFrame) {
-                    hasPendingFrame = false
-                    gotNewFrame = true
+                if (drainNow) {
+                    runCatching {
+                        surfaceTexture.updateTexImage()
+                        surfaceTexture.getTransformMatrix(texMatrix)
+                    }
                 }
+                nowNs = SystemClock.elapsedRealtimeNanos()
             }
             if (!running.get() || paused.get()) continue
 
-            if (gotNewFrame) {
+            var finalDrain = false
+            signalLock.withLock {
+                if (hasPendingFrame) {
+                    hasPendingFrame = false
+                    finalDrain = true
+                }
+            }
+            if (finalDrain) {
                 runCatching {
                     surfaceTexture.updateTexImage()
                     surfaceTexture.getTransformMatrix(texMatrix)
                 }
-            } else if (!firstFrameReceived) {
+            }
+            if (!firstFrameReceived) {
+                nextSlotWallNs = SystemClock.elapsedRealtimeNanos() + frameIntervalNs
                 continue
             }
 
-            val nowWallNs = SystemClock.elapsedRealtimeNanos()
-            if (gotNewFrame && lastDrawWallNs > 0L && (nowWallNs - lastDrawWallNs) < minIntervalNs) {
-                // Respect user's explicit FPS cap without stalling the VirtualDisplay queue
-                continue
-            }
-            lastDrawWallNs = nowWallNs
-
-            val activeElapsedNs = (nowWallNs - sessionStartWallNs - totalPausedNs).coerceAtLeast(0L)
+            val drawWallNs = SystemClock.elapsedRealtimeNanos()
+            val activeElapsedNs = (drawWallNs - sessionStartWallNs - totalPausedNs).coerceAtLeast(0L)
             val ptsNs = (basePtsNs + activeElapsedNs).coerceAtLeast(lastPtsNs + 1_000L)
             lastPtsNs = ptsNs
 
@@ -432,6 +447,13 @@ internal class GlSurfaceFramePacer(
                     Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(err)}")
                 }
                 break
+            }
+
+            // Advance slot cleanly without cumulative drift or burst catch-up storms
+            nextSlotWallNs += frameIntervalNs
+            val afterSwapNs = SystemClock.elapsedRealtimeNanos()
+            if (nextSlotWallNs < afterSwapNs - frameIntervalNs) {
+                nextSlotWallNs = afterSwapNs
             }
         }
     }

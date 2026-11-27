@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 sealed interface RecordingEvent {
-    data class Saved(val uri: Uri?) : RecordingEvent
+    data class Saved(val uri: Uri?, val isAudioOnly: Boolean = false) : RecordingEvent
     data class Error(val message: String) : RecordingEvent
 }
 

@@ -13,6 +13,7 @@ import com.example.data.SettingsRepository
 import com.example.engine.HardwareEncoderDetector
 import com.example.model.AudioSourceOption
 import com.example.model.BitrateQuality
+import com.example.model.CaptureMode
 import com.example.model.CodecPreference
 import com.example.model.CountdownOption
 import com.example.model.FpsOption
@@ -114,7 +115,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             RecordingSessionController.events.collect { event ->
                 when (event) {
                     is RecordingEvent.Saved -> {
-                        _snackbarMessages.tryEmit(appContext.getString(R.string.msg_recording_saved))
+                        val savedMsgRes = if (event.isAudioOnly) {
+                            R.string.msg_audio_saved
+                        } else {
+                            R.string.msg_recording_saved
+                        }
+                        _snackbarMessages.tryEmit(appContext.getString(savedMsgRes))
                         refreshHardwareProfile()
                         refreshRecordings()
                     }
@@ -133,6 +139,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _hardwareProfile.value = updated
         }
+    }
+
+    fun setCaptureMode(mode: CaptureMode) {
+        viewModelScope.launch { settingsRepo.setCaptureMode(mode) }
     }
 
     fun setResolution(option: ResolutionOption) {
@@ -169,7 +179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startRecordingWithProjection(
         resultCode: Int,
-        data: Intent,
+        data: Intent?,
         onReadyToMinimize: () -> Unit
     ) {
         val currentSettings = settings.value
@@ -207,7 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun launchService(
         resultCode: Int,
-        data: Intent,
+        data: Intent?,
         currentSettings: RecordingSettings
     ) {
         val intent = ScreenRecordService.createStartIntent(

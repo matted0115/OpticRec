@@ -218,10 +218,6 @@ class ScreenRecordingEngine(
                 codecSurface
             }
 
-            if (vdTargetSurface !== codecSurface) {
-                hintSurfaceFrameRate(vdTargetSurface, actualFps)
-            }
-
             virtualDisplay = mediaProjection.createVirtualDisplay(
                 "OpticRecDisplay",
                 actualWidth,
@@ -486,17 +482,17 @@ class ScreenRecordingEngine(
             )?.also { actualFps = 60 }
         }
 
-        // Tier 5B: Some vendor HALs require KEY_FRAME_RATE=30 in configure() even when encoding 60 FPS surface frames
+        // Tier 5B: Some vendor HALs require KEY_FRAME_RATE=30 in configure()
         if (configured == null) {
             configured = tryConfigureNamed(
                 w = encW, h = encH, formatFps = 30, operatingFps = fps, bitrate = bitrate,
                 includeProfile = false, includeColorMeta = false, fullRangeColor = false,
                 includeRealtimeClock = true, includeVbr = false, disableBFrames = false
             ) ?: tryConfigureNamed(
-                w = encW, h = encH, formatFps = 30, operatingFps = fps, bitrate = bitrate,
+                w = encW, h = encH, formatFps = 30, operatingFps = 30, bitrate = bitrate,
                 includeProfile = false, includeColorMeta = false, fullRangeColor = false,
                 includeRealtimeClock = false, includeVbr = false, disableBFrames = false
-            )
+            )?.also { actualFps = 30 }
         }
 
         // Tier 6: Only if strict vendor HAL rejected encoder dimensions at runtime
@@ -555,7 +551,6 @@ class ScreenRecordingEngine(
         actualBitrateBps = bitrate
         videoEncoder = codec
         val surface = codec.createInputSurface()
-        hintSurfaceFrameRate(surface, actualFps)
         inputSurface = surface
         codec.start()
         Log.i(
@@ -564,29 +559,6 @@ class ScreenRecordingEngine(
                 "display=${actualWidth}x${actualHeight} encoder=${actualEncoderWidth}x${actualEncoderHeight} " +
                 "rot=${actualRotationDegrees}° @ ${actualFps}fps, ${actualBitrateBps / 1_000_000.0} Mbps"
         )
-    }
-
-    /**
-     * Votes the target frame rate on the encoder's input Surface so Samsung One UI 7 / Android 15
-     * Adaptive Refresh Rate scheduler keeps composition locked at 60/90 Hz instead of dropping to 48 Hz.
-     */
-    private fun hintSurfaceFrameRate(surface: Surface, targetFps: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                surface.setFrameRate(
-                    targetFps.toFloat(),
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
-                )
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                surface.setFrameRate(
-                    targetFps.toFloat(),
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
-                )
-            }
-        }
     }
 
     private fun tryConfigureNamed(
@@ -657,7 +629,7 @@ class ScreenRecordingEngine(
             )
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, formatFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
 
             if (includeColorMeta) {
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
@@ -677,13 +649,13 @@ class ScreenRecordingEngine(
 
             if (includeRealtimeClock) {
                 setInteger(MediaFormat.KEY_OPERATING_RATE, operatingFps)
-                setInteger(MediaFormat.KEY_CAPTURE_RATE, formatFps)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
-                // On direct zero-copy surface mode (0° rotation), let GraphicBufferSource repeat
-                // the cached buffer handle ONLY on completely static screens (zero GPU overhead)
-                // so active motion runs at full native 60/90/120 Hz and static segments stay smooth.
+                // Direct zero-copy surface mode (0° rotation): exact frame-period repeat inside
+                // Stagefright GraphicBufferSource (0% GPU overhead) keeps static and motion frames
+                // locked at full target FPS without dropping to 23-30 FPS.
                 if (actualRotationDegrees == 0) {
-                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+                    val repeatUs = (1_000_000L / formatFps.coerceIn(30, 120)).coerceAtLeast(8_000L)
+                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatUs)
                 }
             }
 

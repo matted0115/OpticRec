@@ -26,7 +26,7 @@ class RecordingsRepository(private val context: Context) {
         const val ALBUM_FOLDER = "OpticRec"
     }
 
-    private data class VideoMeta(
+    private data class MediaMeta(
         val durationMs: Long,
         val width: Int,
         val height: Int,
@@ -34,17 +34,18 @@ class RecordingsRepository(private val context: Context) {
     )
 
     private val thumbnailCache = object : LruCache<String, Bitmap>(24) {}
-    private val metaCache = ConcurrentHashMap<String, VideoMeta>()
+    private val metaCache = ConcurrentHashMap<String, MediaMeta>()
 
     suspend fun loadRecordings(): List<RecordedVideo> = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            queryMediaStoreRecordings()
+        val combined = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            queryMediaStoreVideos() + queryMediaStoreAudios()
         } else {
-            queryLegacyRecordings()
+            queryLegacyVideos() + queryLegacyAudios()
         }
+        combined.sortedByDescending { it.dateAddedSec }
     }
 
-    private fun queryMediaStoreRecordings(): List<RecordedVideo> {
+    private fun queryMediaStoreVideos(): List<RecordedVideo> {
         val recordings = mutableListOf<RecordedVideo>()
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
@@ -88,8 +89,8 @@ class RecordingsRepository(private val context: Context) {
                     val size = cursor.getLong(sizeCol)
                     if (size <= 0L) continue
 
-                    val cacheKey = "$id:$size"
-                    val cachedMeta = metaCache[cacheKey] ?: extractMetaFromUri(uri).also {
+                    val cacheKey = "v:$id:$size"
+                    val cachedMeta = metaCache[cacheKey] ?: extractMetaFromUri(uri, isAudioOnly = false).also {
                         metaCache[cacheKey] = it
                     }
 
@@ -111,7 +112,8 @@ class RecordingsRepository(private val context: Context) {
                         width = width,
                         height = height,
                         fps = cachedMeta.fps,
-                        mimeType = cursor.getString(mimeCol) ?: "video/mp4"
+                        mimeType = cursor.getString(mimeCol) ?: "video/mp4",
+                        isAudioOnly = false
                     )
                 }
             }
@@ -119,7 +121,77 @@ class RecordingsRepository(private val context: Context) {
         return recordings
     }
 
-    private fun queryLegacyRecordings(): List<RecordedVideo> {
+    private fun queryMediaStoreAudios(): List<RecordedVideo> {
+        val recordings = mutableListOf<RecordedVideo>()
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.RELATIVE_PATH
+        )
+
+        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? AND ${MediaStore.Audio.Media.IS_PENDING} = 0"
+        val selectionArgs = arrayOf("%$ALBUM_FOLDER%")
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                sortOrder
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        id
+                    )
+                    val size = cursor.getLong(sizeCol)
+                    if (size <= 0L) continue
+
+                    val cursorDuration = cursor.getLong(durCol)
+                    val durationMs = if (cursorDuration > 0L) {
+                        cursorDuration
+                    } else {
+                        val cacheKey = "a:$id:$size"
+                        (metaCache[cacheKey] ?: extractMetaFromUri(uri, isAudioOnly = true).also {
+                            metaCache[cacheKey] = it
+                        }).durationMs
+                    }
+
+                    // Offset audio IDs by high bit so LazyColumn keys never collide with Video MediaStore IDs
+                    recordings += RecordedVideo(
+                        id = id or (1L shl 52),
+                        uri = uri,
+                        displayName = cursor.getString(nameCol) ?: "Audio.m4a",
+                        durationMs = durationMs,
+                        sizeBytes = size,
+                        dateAddedSec = cursor.getLong(dateCol),
+                        width = 0,
+                        height = 0,
+                        fps = 0,
+                        mimeType = cursor.getString(mimeCol) ?: "audio/mp4",
+                        isAudioOnly = true
+                    )
+                }
+            }
+        }
+        return recordings
+    }
+
+    private fun queryLegacyVideos(): List<RecordedVideo> {
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), ALBUM_FOLDER)
         if (!dir.exists()) return emptyList()
 
@@ -132,8 +204,8 @@ class RecordingsRepository(private val context: Context) {
                     "${context.packageName}.fileprovider",
                     file
                 )
-                val cacheKey = "${file.absolutePath}:${file.length()}"
-                val meta = metaCache[cacheKey] ?: extractMeta(file.absolutePath).also {
+                val cacheKey = "lv:${file.absolutePath}:${file.length()}"
+                val meta = metaCache[cacheKey] ?: extractMeta(file.absolutePath, isAudioOnly = false).also {
                     metaCache[cacheKey] = it
                 }
                 RecordedVideo(
@@ -146,39 +218,77 @@ class RecordingsRepository(private val context: Context) {
                     width = meta.width,
                     height = meta.height,
                     fps = meta.fps,
-                    mimeType = "video/mp4"
+                    mimeType = "video/mp4",
+                    isAudioOnly = false
                 )
             }
             ?: emptyList()
     }
 
-    private fun extractMetaFromUri(uri: Uri): VideoMeta {
+    private fun queryLegacyAudios(): List<RecordedVideo> {
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), ALBUM_FOLDER)
+        if (!dir.exists()) return emptyList()
+
+        return dir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) && it.length() > 0L }
+            ?.sortedByDescending { it.lastModified() }
+            ?.mapIndexed { idx, file ->
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val cacheKey = "la:${file.absolutePath}:${file.length()}"
+                val meta = metaCache[cacheKey] ?: extractMeta(file.absolutePath, isAudioOnly = true).also {
+                    metaCache[cacheKey] = it
+                }
+                RecordedVideo(
+                    id = (file.hashCode().toLong() + idx) or (1L shl 52),
+                    uri = uri,
+                    displayName = file.name,
+                    durationMs = meta.durationMs,
+                    sizeBytes = file.length(),
+                    dateAddedSec = file.lastModified() / 1000L,
+                    width = 0,
+                    height = 0,
+                    fps = 0,
+                    mimeType = "audio/mp4",
+                    isAudioOnly = true
+                )
+            }
+            ?: emptyList()
+    }
+
+    private fun extractMetaFromUri(uri: Uri, isAudioOnly: Boolean): MediaMeta {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            readRetrieverMeta(retriever)
+            readRetrieverMeta(retriever, isAudioOnly)
         } catch (_: Exception) {
-            VideoMeta(0L, 0, 0, 0)
+            MediaMeta(0L, 0, 0, 0)
         } finally {
             runCatching { retriever.release() }
         }
     }
 
-    private fun extractMeta(path: String): VideoMeta {
+    private fun extractMeta(path: String, isAudioOnly: Boolean): MediaMeta {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(path)
-            readRetrieverMeta(retriever)
+            readRetrieverMeta(retriever, isAudioOnly)
         } catch (_: Exception) {
-            VideoMeta(0L, 0, 0, 0)
+            MediaMeta(0L, 0, 0, 0)
         } finally {
             runCatching { retriever.release() }
         }
     }
 
-    private fun readRetrieverMeta(retriever: MediaMetadataRetriever): VideoMeta {
+    private fun readRetrieverMeta(retriever: MediaMetadataRetriever, isAudioOnly: Boolean): MediaMeta {
         val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             ?.toLongOrNull() ?: 0L
+        if (isAudioOnly) {
+            return MediaMeta(durationMs = dur, width = 0, height = 0, fps = 0)
+        }
         val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
             ?.toIntOrNull() ?: 0
         val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
@@ -188,7 +298,7 @@ class RecordingsRepository(private val context: Context) {
         val (w, h) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
 
         val measuredFps = computeTrueFps(retriever, dur)
-        return VideoMeta(durationMs = dur, width = w, height = h, fps = measuredFps)
+        return MediaMeta(durationMs = dur, width = w, height = h, fps = measuredFps)
     }
 
     private fun computeTrueFps(retriever: MediaMetadataRetriever, durationMs: Long): Int {
@@ -234,12 +344,14 @@ class RecordingsRepository(private val context: Context) {
 
     suspend fun deleteRecording(video: RecordedVideo): Boolean = withContext(Dispatchers.IO) {
         thumbnailCache.remove(video.uri.toString())
-        metaCache.remove("${video.id}:${video.sizeBytes}")
+        metaCache.remove("v:${video.id}:${video.sizeBytes}")
+        metaCache.remove("a:${video.id}:${video.sizeBytes}")
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 context.contentResolver.delete(video.uri, null, null) > 0
             } else {
-                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), ALBUM_FOLDER)
+                val dirType = if (video.isAudioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+                val dir = File(context.getExternalFilesDir(dirType), ALBUM_FOLDER)
                 File(dir, video.displayName).delete()
             }
         }.getOrDefault(false)
@@ -247,20 +359,23 @@ class RecordingsRepository(private val context: Context) {
 
     suspend fun renameRecording(video: RecordedVideo, newBaseName: String): Boolean =
         withContext(Dispatchers.IO) {
+            val ext = if (video.isAudioOnly) ".m4a" else ".mp4"
             val sanitized = newBaseName.trim()
                 .replace(Regex("[^A-Za-z0-9._\\- ]"), "")
                 .removeSuffix(".mp4")
+                .removeSuffix(".m4a")
                 .ifBlank { return@withContext false }
-            val finalName = "$sanitized.mp4"
+            val finalName = "$sanitized$ext"
 
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
-                        put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
                     }
                     context.contentResolver.update(video.uri, values, null, null) > 0
                 } else {
-                    val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), ALBUM_FOLDER)
+                    val dirType = if (video.isAudioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+                    val dir = File(context.getExternalFilesDir(dirType), ALBUM_FOLDER)
                     val oldFile = File(dir, video.displayName)
                     val newFile = File(dir, finalName)
                     oldFile.renameTo(newFile)

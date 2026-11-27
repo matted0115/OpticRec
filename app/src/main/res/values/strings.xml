@@ -9,11 +9,18 @@
     <string name="nav_capture">Capture</string>
     <string name="nav_library">Library</string>
 
+    <!-- Capture Mode -->
+    <string name="mode_screen">Screen</string>
+    <string name="mode_audio_only">Audio Only</string>
+    <string name="label_capture_mode">Capture Mode</string>
+    <string name="label_audio_format">Studio Format</string>
+
     <!-- Capture Screen -->
     <string name="status_ready">READY</string>
     <string name="status_recording">RECORDING</string>
     <string name="status_paused">PAUSED</string>
     <string name="status_finalizing">SAVING MP4…</string>
+    <string name="status_finalizing_audio">SAVING M4A…</string>
     <string name="status_countdown">STARTING IN</string>
 
     <string name="action_start_recording">Start Recording</string>
@@ -41,10 +48,12 @@
     <string name="label_advanced_options">Settings</string>
 
     <!-- Notification -->
-    <string name="notif_channel_name">Screen Recording</string>
-    <string name="notif_channel_desc">Live status and controls during screen recording</string>
+    <string name="notif_channel_name">Screen &amp; Audio Recording</string>
+    <string name="notif_channel_desc">Live status and controls during active recording</string>
     <string name="notif_title_recording">OpticRec · Recording</string>
     <string name="notif_title_paused">OpticRec · Paused</string>
+    <string name="notif_title_audio_recording">OpticRec · Audio</string>
+    <string name="notif_title_audio_paused">OpticRec · Audio Paused</string>
     <string name="notif_action_pause">Pause</string>
     <string name="notif_action_resume">Resume</string>
     <string name="notif_action_stop">Stop</string>
@@ -52,17 +61,22 @@
     <!-- Library -->
     <string name="library_title">Recordings</string>
     <string name="library_empty_title">No captures yet</string>
-    <string name="library_empty_subtitle">Hardware-accelerated screen recordings are saved directly to Movies/OpticRec.</string>
+    <string name="library_empty_subtitle">Screen videos save to Movies/OpticRec and audio-only clips save to Music/OpticRec.</string>
     <string name="library_start_cta">Start Recording</string>
+    <string name="filter_all">All</string>
+    <string name="filter_videos">Video</string>
+    <string name="filter_audio">Audio</string>
     <string name="action_play">Play</string>
     <string name="action_share">Share</string>
     <string name="action_rename">Rename</string>
     <string name="action_delete">Delete</string>
     <string name="action_open_external">Open in Gallery</string>
+    <string name="action_open_external_audio">Open in Audio Player</string>
     <string name="action_rewind">Rewind 5 seconds</string>
     <string name="action_forward">Forward 5 seconds</string>
     <string name="dialog_delete_title">Delete recording?</string>
     <string name="dialog_delete_message">This video will be permanently removed from your device.</string>
+    <string name="dialog_delete_audio_message">This audio recording will be permanently removed from your device.</string>
     <string name="dialog_rename_title">Rename recording</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
@@ -71,8 +85,10 @@
     <string name="hw_sheet_title">Hardware Engine</string>
 
     <!-- Permissions & Errors -->
-    <string name="error_capture_cancelled">Screen capture permission was not granted.</string>
+    <string name="error_capture_cancelled">Capture permission was not granted.</string>
     <string name="error_audio_permission_needed">Audio permission denied. Recording in Silent mode.</string>
+    <string name="error_audio_only_permission_needed">Audio permission is required for Audio-Only capture.</string>
     <string name="error_low_storage">Low device storage. Free up space before recording.</string>
     <string name="msg_recording_saved">Saved to Movies/OpticRec</string>
+    <string name="msg_audio_saved">Saved to Music/OpticRec</string>
 </resources>

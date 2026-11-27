@@ -2,6 +2,11 @@ package com.example.model
 
 import android.net.Uri
 
+enum class CaptureMode(val label: String, val shortLabel: String) {
+    SCREEN_VIDEO("Screen + Audio", "Screen"),
+    AUDIO_ONLY("Audio Only (M4A)", "Audio Only")
+}
+
 enum class FpsOption(val label: String, val targetFps: Int?) {
     AUTO("Auto", null),
     FPS_60("60 FPS", 60),
@@ -45,13 +50,13 @@ enum class CodecPreference(val label: String, val shortLabel: String) {
 }
 
 /**
- * Distinct, encoder-aware bitrate tiers that scale up to the hardware encoder's
- * sustainable ceiling for visually lossless original video quality.
+ * Distinct, encoder-aware bitrate tiers balanced for crystal-clear visually lossless video
+ * without saturating mobile hardware VPU queues at 60/90/120 FPS.
  */
 enum class BitrateQuality(val label: String, val ceilingFraction: Double) {
     STANDARD("Balanced", 0.45),
     HIGH("High", 0.68),
-    ADAPTIVE("Original", 0.88),
+    ADAPTIVE("Original", 0.85),
     STUDIO("Master", 1.00)
 }
 
@@ -62,6 +67,7 @@ enum class CountdownOption(val label: String, val seconds: Int) {
 }
 
 data class RecordingSettings(
+    val captureMode: CaptureMode = CaptureMode.SCREEN_VIDEO,
     val resolution: ResolutionOption = ResolutionOption.NATIVE_FULL,
     val orientation: OrientationOption = OrientationOption.AUTO,
     val audioSource: AudioSourceOption = AudioSourceOption.INTERNAL,
@@ -70,7 +76,18 @@ data class RecordingSettings(
     val bitrateQuality: BitrateQuality = BitrateQuality.ADAPTIVE,
     val countdown: CountdownOption = CountdownOption.THREE_SEC,
     val autoMinimizeOnStart: Boolean = true
-)
+) {
+    /** In Audio-Only mode, Silent is never valid — default cleanly to Internal Audio. */
+    val effectiveAudioSource: AudioSourceOption
+        get() = if (captureMode == CaptureMode.AUDIO_ONLY && audioSource == AudioSourceOption.MUTE) {
+            AudioSourceOption.INTERNAL
+        } else {
+            audioSource
+        }
+
+    val requiresMediaProjection: Boolean
+        get() = captureMode == CaptureMode.SCREEN_VIDEO || effectiveAudioSource.capturesInternal
+}
 
 data class ResolvedEncoderConfig(
     val codecName: String,
@@ -131,7 +148,8 @@ sealed interface RecordingState {
         val activeFps: Int,
         val measuredFps: Int = 0,
         val activeCodecLabel: String,
-        val activeAudioLabel: String
+        val activeAudioLabel: String,
+        val isAudioOnly: Boolean = false
     ) : RecordingState
     data object Finalizing : RecordingState
     data class Error(val message: String) : RecordingState
@@ -147,5 +165,6 @@ data class RecordedVideo(
     val width: Int,
     val height: Int,
     val fps: Int = 0,
-    val mimeType: String
+    val mimeType: String,
+    val isAudioOnly: Boolean = false
 )

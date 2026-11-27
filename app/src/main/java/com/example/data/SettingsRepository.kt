@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AudioSourceOption
 import com.example.model.BitrateQuality
+import com.example.model.CaptureMode
 import com.example.model.CodecPreference
 import com.example.model.CountdownOption
 import com.example.model.FpsOption
@@ -25,6 +26,7 @@ private val Context.opticRecDataStore: DataStore<Preferences> by preferencesData
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
+        val CAPTURE_MODE = stringPreferencesKey("capture_mode")
         val RESOLUTION = stringPreferencesKey("resolution")
         val ORIENTATION = stringPreferencesKey("orientation")
         val AUDIO_SOURCE = stringPreferencesKey("audio_source")
@@ -49,6 +51,9 @@ class SettingsRepository(private val context: Context) {
         }
 
         RecordingSettings(
+            captureMode = prefs[Keys.CAPTURE_MODE]?.let {
+                runCatching { CaptureMode.valueOf(it) }.getOrNull()
+            } ?: CaptureMode.SCREEN_VIDEO,
             resolution = prefs[Keys.RESOLUTION]?.let {
                 runCatching { ResolutionOption.valueOf(it) }.getOrNull()
             } ?: ResolutionOption.NATIVE_FULL,
@@ -72,11 +77,6 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
-    /**
-     * One-time upgrade migration so in-place APK updates automatically switch away from the
-     * legacy forced H.265 default (which throttles to 40-45 FPS on mid-range VPUs) to AUTO,
-     * while still respecting any manual codec choice the user makes afterwards.
-     */
     suspend fun migrateLegacyDefaultsIfNeeded() {
         context.opticRecDataStore.edit { prefs ->
             if (prefs[Keys.CODEC_AUTO_MIGRATED_V5] != true) {
@@ -85,6 +85,15 @@ class SettingsRepository(private val context: Context) {
                     prefs[Keys.CODEC_PREF] = CodecPreference.AUTO.name
                 }
                 prefs[Keys.CODEC_AUTO_MIGRATED_V5] = true
+            }
+        }
+    }
+
+    suspend fun setCaptureMode(mode: CaptureMode) {
+        context.opticRecDataStore.edit { prefs ->
+            prefs[Keys.CAPTURE_MODE] = mode.name
+            if (mode == CaptureMode.AUDIO_ONLY && prefs[Keys.AUDIO_SOURCE] == AudioSourceOption.MUTE.name) {
+                prefs[Keys.AUDIO_SOURCE] = AudioSourceOption.INTERNAL.name
             }
         }
     }

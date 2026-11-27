@@ -3,6 +3,7 @@ package com.example.ui
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -48,9 +50,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -67,10 +73,19 @@ import com.example.ui.theme.AmoledBlack
 import com.example.ui.theme.OnOpticalWhite
 import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
+import com.example.ui.theme.OutlineHighlight
 import com.example.ui.theme.RecordCrimson
 import com.example.ui.theme.StudioEmerald
+import com.example.ui.theme.StudioEmeraldContainer
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfacePitch
+import kotlin.math.abs
+import kotlin.math.sin
+
+private enum class LibraryFilter {
+    ALL, VIDEO, AUDIO
+}
 
 @Composable
 fun LibraryScreen(
@@ -87,8 +102,21 @@ fun LibraryScreen(
 ) {
     var pendingDelete by remember { mutableStateOf<RecordedVideo?>(null) }
     var pendingRename by remember { mutableStateOf<RecordedVideo?>(null) }
+    var selectedFilter by rememberSaveable { mutableStateOf(LibraryFilter.ALL) }
 
-    val totalBytes = remember(recordings) { recordings.sumOf { it.sizeBytes } }
+    val hasAudioClips = remember(recordings) { recordings.any { it.isAudioOnly } }
+    val hasVideoClips = remember(recordings) { recordings.any { !it.isAudioOnly } }
+    val showFilterBar = hasAudioClips && hasVideoClips
+
+    val activeFilter = if (showFilterBar) selectedFilter else LibraryFilter.ALL
+    val filteredRecordings = remember(recordings, activeFilter) {
+        when (activeFilter) {
+            LibraryFilter.ALL -> recordings
+            LibraryFilter.VIDEO -> recordings.filter { !it.isAudioOnly }
+            LibraryFilter.AUDIO -> recordings.filter { it.isAudioOnly }
+        }
+    }
+    val totalBytes = remember(filteredRecordings) { filteredRecordings.sumOf { it.sizeBytes } }
 
     Box(
         modifier = modifier
@@ -118,9 +146,9 @@ fun LibraryScreen(
                     )
                     Text(
                         text = if (recordings.isEmpty()) {
-                            "Movies/OpticRec"
+                            "Movies & Music / OpticRec"
                         } else {
-                            "${recordings.size} clips · ${Formatters.formatFileSize(totalBytes)}"
+                            "${filteredRecordings.size} clips · ${Formatters.formatFileSize(totalBytes)}"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -146,6 +174,24 @@ fun LibraryScreen(
                 }
             }
 
+            if (showFilterBar) {
+                SegmentedPillRow(
+                    options = LibraryFilter.entries,
+                    selected = activeFilter,
+                    enabled = true,
+                    labelProvider = { filter ->
+                        when (filter) {
+                            LibraryFilter.ALL -> "All (${recordings.size})"
+                            LibraryFilter.VIDEO -> "Video"
+                            LibraryFilter.AUDIO -> "Audio"
+                        }
+                    },
+                    tagPrefix = "library_filter",
+                    onSelect = { selectedFilter = it }
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
             if (recordings.isEmpty() && !isLoading) {
                 EmptyLibraryView(
                     onCaptureClick = onNavigateToCapture,
@@ -159,14 +205,14 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    items(recordings, key = { it.id }) { video ->
+                    items(filteredRecordings, key = { "${if (it.isAudioOnly) "a" else "v"}_${it.id}" }) { clip ->
                         RecordingItemCard(
-                            video = video,
+                            video = clip,
                             loadThumbnail = loadThumbnail,
-                            onPlay = { onPlayVideo(video) },
-                            onShare = { onShareVideo(video) },
-                            onRename = { pendingRename = video },
-                            onDelete = { pendingDelete = video }
+                            onPlay = { onPlayVideo(clip) },
+                            onShare = { onShareVideo(clip) },
+                            onRename = { pendingRename = clip },
+                            onDelete = { pendingDelete = clip }
                         )
                     }
                 }
@@ -174,7 +220,7 @@ fun LibraryScreen(
         }
     }
 
-    pendingDelete?.let { video ->
+    pendingDelete?.let { clip ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = SurfaceCard,
@@ -186,7 +232,9 @@ fun LibraryScreen(
             },
             text = {
                 Text(
-                    text = stringResource(R.string.dialog_delete_message),
+                    text = stringResource(
+                        if (clip.isAudioOnly) R.string.dialog_delete_audio_message else R.string.dialog_delete_message
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -194,7 +242,7 @@ fun LibraryScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onDeleteVideo(video)
+                        onDeleteVideo(clip)
                         pendingDelete = null
                     },
                     modifier = Modifier.testTag("confirm_delete_button")
@@ -213,9 +261,9 @@ fun LibraryScreen(
         )
     }
 
-    pendingRename?.let { video ->
-        var draftName by remember(video.id) {
-            mutableStateOf(video.displayName.removeSuffix(".mp4"))
+    pendingRename?.let { clip ->
+        var draftName by remember(clip.id, clip.isAudioOnly) {
+            mutableStateOf(stripMediaExtension(clip.displayName))
         }
         AlertDialog(
             onDismissRequest = { pendingRename = null },
@@ -240,7 +288,7 @@ fun LibraryScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onRenameVideo(video, draftName)
+                        onRenameVideo(clip, draftName)
                         pendingRename = null
                     },
                     modifier = Modifier.testTag("confirm_rename_button")
@@ -258,6 +306,14 @@ fun LibraryScreen(
             }
         )
     }
+}
+
+private fun stripMediaExtension(name: String): String {
+    return name
+        .removeSuffix(".mp4")
+        .removeSuffix(".MP4")
+        .removeSuffix(".m4a")
+        .removeSuffix(".M4A")
 }
 
 @Composable
@@ -281,7 +337,7 @@ private fun EmptyLibraryView(
             Box(modifier = Modifier.fillMaxSize()) {
                 Image(
                     painter = painterResource(id = R.drawable.img_empty_recordings_1795694011819),
-                    contentDescription = "No screen recordings illustration",
+                    contentDescription = "No recordings illustration",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -350,8 +406,10 @@ private fun RecordingItemCard(
 ) {
     var thumbnail by remember(video.uri) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(video.uri) {
-        thumbnail = loadThumbnail(video.uri)
+    LaunchedEffect(video.uri, video.isAudioOnly) {
+        if (!video.isAudioOnly) {
+            thumbnail = loadThumbnail(video.uri)
+        }
     }
 
     Surface(
@@ -363,92 +421,100 @@ private fun RecordingItemCard(
             .testTag("recording_card_${video.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(SurfaceElevated)
-                    .clickable(onClick = onPlay),
-                contentAlignment = Alignment.Center
-            ) {
-                val bmp = thumbnail
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = video.displayName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Videocam,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-
+            if (video.isAudioOnly) {
+                AudioClipPreviewBanner(
+                    seed = video.id,
+                    durationMs = video.durationMs,
+                    onPlay = onPlay
+                )
+            } else {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))
-                            )
-                        )
-                )
-
-                Surface(
-                    shape = CircleShape,
-                    color = AmoledBlack.copy(alpha = 0.80f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                    modifier = Modifier.size(54.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .background(SurfaceElevated)
+                        .clickable(onClick = onPlay),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.action_play),
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
+                    val bmp = thumbnail
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = video.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = AmoledBlack.copy(alpha = 0.86f),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text = Formatters.formatDuration(video.durationMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-
-                if (video.width > 0 && video.height > 0) {
-                    val specBadge = if (video.fps > 0) {
-                        "${video.width}×${video.height} · ${video.fps} FPS"
                     } else {
-                        "${video.width}×${video.height}"
+                        Icon(
+                            imageVector = Icons.Rounded.Videocam,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(40.dp)
+                        )
                     }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))
+                                )
+                            )
+                    )
+
+                    Surface(
+                        shape = CircleShape,
+                        color = AmoledBlack.copy(alpha = 0.80f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.action_play),
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = AmoledBlack.copy(alpha = 0.86f),
-                        border = BorderStroke(1.dp, OutlineHairline),
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
+                            .align(Alignment.BottomEnd)
                             .padding(12.dp)
                     ) {
                         Text(
-                            text = specBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (video.fps >= 55) StudioEmerald else OpticalWhite,
+                            text = Formatters.formatDuration(video.durationMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
+                    }
+
+                    if (video.width > 0 && video.height > 0) {
+                        val specBadge = if (video.fps > 0) {
+                            "${video.width}×${video.height} · ${video.fps} FPS"
+                        } else {
+                            "${video.width}×${video.height}"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AmoledBlack.copy(alpha = 0.86f),
+                            border = BorderStroke(1.dp, OutlineHairline),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = specBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (video.fps >= 55) StudioEmerald else OpticalWhite,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -461,7 +527,7 @@ private fun RecordingItemCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = video.displayName.removeSuffix(".mp4"),
+                        text = stripMediaExtension(video.displayName),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -504,6 +570,111 @@ private fun RecordingItemCard(
                         contentDescription = stringResource(R.string.action_delete),
                         tint = RecordCrimson.copy(alpha = 0.85f)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioClipPreviewBanner(
+    seed: Long,
+    durationMs: Long,
+    onPlay: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(106.dp)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(SurfacePitch, SurfaceElevated.copy(alpha = 0.72f), SurfacePitch)
+                )
+            )
+            .clickable(onClick = onPlay)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = OpticalWhite,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.action_play),
+                        tint = OnOpticalWhite,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioEmeraldContainer,
+                        border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = StudioEmerald,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "M4A · 320k Stereo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioEmerald
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = Formatters.formatDuration(durationMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = OpticalWhite
+                    )
+                }
+
+                // Deterministic minimalist studio waveform graphic
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(30.dp)
+                ) {
+                    val barCount = 34
+                    val gap = 3.dp.toPx()
+                    val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
+                    val base = (seed and 0xFFFFL).toDouble() * 0.13
+                    for (i in 0 until barCount) {
+                        val wave = abs(sin(base + i * 0.58) * 0.65 + sin(base * 0.5 + i * 1.17) * 0.35)
+                        val barH = (size.height * (0.22 + wave * 0.78)).toFloat()
+                        val topY = (size.height - barH) * 0.5f
+                        drawRoundRect(
+                            color = if (i % 5 == 0) StudioEmerald.copy(alpha = 0.75f) else OutlineHighlight,
+                            topLeft = Offset(x = i * (barW + gap), y = topY),
+                            size = Size(width = barW, height = barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
                 }
             }
         }

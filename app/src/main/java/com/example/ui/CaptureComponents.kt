@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,12 +42,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.model.AudioSourceOption
-import com.example.ui.theme.AmoledBlack
+import com.example.model.CaptureMode
 import com.example.ui.theme.OnOpticalWhite
 import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
@@ -54,8 +57,87 @@ import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.RecordCrimson
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioEmerald
+import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.SurfacePitch
+
+@Composable
+internal fun CaptureModeSwitcher(
+    selected: CaptureMode,
+    enabled: Boolean,
+    onSelect: (CaptureMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val items = listOf(
+        Triple(CaptureMode.SCREEN_VIDEO, Icons.Rounded.Videocam, stringResource(R.string.mode_screen)),
+        Triple(CaptureMode.AUDIO_ONLY, Icons.Rounded.GraphicEq, stringResource(R.string.mode_audio_only))
+    )
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, OutlineHairline),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items.forEach { (mode, icon, label) ->
+                val isSelected = mode == selected
+                val bgColor by animateColorAsState(
+                    targetValue = if (isSelected) OpticalWhite else Color.Transparent,
+                    label = "mode_bg"
+                )
+                val fgColor by animateColorAsState(
+                    targetValue = if (isSelected) OnOpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
+                    label = "mode_fg"
+                )
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(bgColor)
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.Tab,
+                            onClick = {
+                                if (!isSelected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(mode)
+                                }
+                            }
+                        )
+                        .testTag("capture_mode_${mode.name.lowercase()}"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = fgColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = fgColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun LiveAudioLevelMeter(
@@ -165,7 +247,7 @@ internal fun <T> SegmentedPillRow(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(bgColor)
                         .clickable(
@@ -205,15 +287,18 @@ internal fun AudioSourceGrid(
     selected: AudioSourceOption,
     enabled: Boolean,
     supportsInternalAudio: Boolean,
+    includeMute: Boolean = true,
     onSelect: (AudioSourceOption) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val items = listOf(
-        Triple(AudioSourceOption.INTERNAL, Icons.Rounded.GraphicEq, supportsInternalAudio),
-        Triple(AudioSourceOption.INTERNAL_AND_MIC, Icons.Rounded.RecordVoiceOver, supportsInternalAudio),
-        Triple(AudioSourceOption.MIC, Icons.Rounded.Mic, true),
-        Triple(AudioSourceOption.MUTE, Icons.Rounded.VolumeOff, true)
-    )
+    val items = buildList {
+        add(Triple(AudioSourceOption.INTERNAL, Icons.Rounded.GraphicEq, supportsInternalAudio))
+        add(Triple(AudioSourceOption.INTERNAL_AND_MIC, Icons.Rounded.RecordVoiceOver, supportsInternalAudio))
+        add(Triple(AudioSourceOption.MIC, Icons.Rounded.Mic, true))
+        if (includeMute) {
+            add(Triple(AudioSourceOption.MUTE, Icons.Rounded.VolumeOff, true))
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),

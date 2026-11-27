@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.AudioSourceOption
+import com.example.model.CaptureMode
 import com.example.model.RecordedVideo
 import com.example.service.QuickRecordTileService
 import com.example.ui.CaptureScreen
@@ -206,15 +207,38 @@ private fun OpticRecApp(
         projectionLauncher.launch(captureIntent)
     }
 
+    fun startCaptureAfterPermissions() {
+        if (settings.requiresMediaProjection) {
+            launchProjectionPrompt()
+        } else {
+            // Mic-only Audio capture needs no MediaProjection screen-capture dialog
+            viewModel.startRecordingWithProjection(
+                resultCode = Activity.RESULT_OK,
+                data = null,
+                onReadyToMinimize = onMinimizeApp
+            )
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val audioRequested = settings.audioSource.requiresAudioPermission
+        val effectiveAudio = settings.effectiveAudioSource
+        val audioRequested = effectiveAudio.requiresAudioPermission
         val audioGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
+
+        if (settings.captureMode == CaptureMode.AUDIO_ONLY) {
+            if (!audioGranted) {
+                viewModel.emitMessage(context.getString(R.string.error_audio_only_permission_needed))
+                return@rememberLauncherForActivityResult
+            }
+            startCaptureAfterPermissions()
+            return@rememberLauncherForActivityResult
+        }
 
         if (audioRequested && !audioGranted) {
             viewModel.setAudioSource(AudioSourceOption.MUTE)
@@ -224,8 +248,9 @@ private fun OpticRecApp(
     }
 
     fun requestPermissionsAndStartCapture() {
+        val effectiveAudio = settings.effectiveAudioSource
         val needed = mutableListOf<String>()
-        if (settings.audioSource.requiresAudioPermission &&
+        if (effectiveAudio.requiresAudioPermission &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
@@ -245,7 +270,7 @@ private fun OpticRecApp(
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
         } else {
-            launchProjectionPrompt()
+            startCaptureAfterPermissions()
         }
     }
 
@@ -410,6 +435,7 @@ private fun OpticRecApp(
                             hardwareProfile = hardwareProfile,
                             resolvedConfig = resolvedConfig,
                             recordingState = recordingState,
+                            onSelectCaptureMode = viewModel::setCaptureMode,
                             onSelectResolution = viewModel::setResolution,
                             onSelectOrientation = viewModel::setOrientation,
                             onSelectAudioSource = viewModel::setAudioSource,
@@ -474,7 +500,7 @@ private fun OpticRecApp(
             onOpenExternal = {
                 val intent = viewModel.recordingsRepo.createExternalPlayIntent(video)
                 runCatching { context.startActivity(intent) }.onFailure {
-                    viewModel.emitMessage("No external video player found")
+                    viewModel.emitMessage("No external player found")
                 }
             }
         )
