@@ -181,9 +181,9 @@ fun CaptureScreen(
                 .fillMaxSize()
                 .widthIn(max = 600.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(top = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 18.dp)
+                .padding(top = 8.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Minimal, High-Craft Pro-Camera Top Bar
             StudioHeaderBar(
@@ -222,7 +222,7 @@ fun CaptureScreen(
 
             // Adaptive Control Deck — shows ONLY controls relevant to Screen or Audio-Only mode
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = SurfaceCard,
                 border = BorderStroke(1.dp, cardBorderBrush),
                 modifier = Modifier
@@ -230,8 +230,8 @@ fun CaptureScreen(
                     .alpha(if (isLocked) 0.42f else 1f)
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(13.dp)
                 ) {
                     if (isAudioOnlyMode) {
                         val effectiveAudio = settings.effectiveAudioSource
@@ -656,7 +656,7 @@ private fun AmoledShutterStage(
         ?: (settings.captureMode == CaptureMode.AUDIO_ONLY)
 
     val innerSize by animateDpAsState(
-        targetValue = if (isRecording) 34.dp else 66.dp,
+        targetValue = if (isRecording) 30.dp else 60.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -665,7 +665,7 @@ private fun AmoledShutterStage(
     )
 
     val innerCorner by animateDpAsState(
-        targetValue = if (isRecording) 10.dp else 33.dp,
+        targetValue = if (isRecording) 9.dp else 30.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "shutter_inner_corner"
     )
@@ -757,7 +757,7 @@ private fun AmoledShutterStage(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             when (recordingState) {
                 is RecordingState.Recording -> {
@@ -966,11 +966,11 @@ private fun AmoledShutterStage(
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(22.dp)
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 AnimatedVisibility(visible = isRecording) {
                     Surface(
@@ -982,7 +982,7 @@ private fun AmoledShutterStage(
                         color = SurfaceElevated,
                         border = BorderStroke(1.dp, OutlineHighlight),
                         modifier = Modifier
-                            .size(58.dp)
+                            .size(54.dp)
                             .testTag("pause_resume_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -992,7 +992,7 @@ private fun AmoledShutterStage(
                                     if (isPaused) R.string.action_resume else R.string.action_pause
                                 ),
                                 tint = if (isPaused) StudioAmber else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                     }
@@ -1005,20 +1005,20 @@ private fun AmoledShutterStage(
                 }
                 Box(
                     modifier = Modifier
-                        .size(126.dp)
+                        .size(112.dp)
                         .drawBehind {
                             val center = Offset(size.width / 2f, size.height / 2f)
                             val outerR = size.minDimension / 2f - 1.dp.toPx()
-                            val innerTickR = outerR - 5.dp.toPx()
+                            val innerTickR = outerR - 4.5.dp.toPx()
                             val tickColor = if (isRecording) {
-                                RecordCrimson.copy(alpha = 0.60f)
+                                RecordCrimson.copy(alpha = 0.62f)
                             } else {
                                 OutlineHighlight.copy(alpha = 0.85f)
                             }
                             for (i in 0 until 48) {
                                 val angleRad = (i * 7.5) * (PI / 180.0)
                                 val major = i % 4 == 0
-                                val startR = if (major) innerTickR - 2.5.dp.toPx() else innerTickR
+                                val startR = if (major) innerTickR - 2.dp.toPx() else innerTickR
                                 drawLine(
                                     color = tickColor,
                                     start = Offset(
@@ -1038,11 +1038,11 @@ private fun AmoledShutterStage(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(96.dp)
+                            .size(86.dp)
                             .clip(CircleShape)
                             .background(AmoledBlack)
                             .border(width = 3.dp, color = ringBorderColor, shape = CircleShape)
-                            .padding(7.dp)
+                            .padding(6.dp)
                             .clip(CircleShape)
                             .clickable(
                                 enabled = !isFinalizing,
@@ -1065,7 +1065,7 @@ private fun AmoledShutterStage(
                         if (isCountdown) {
                             Box(
                                 modifier = Modifier
-                                    .size(66.dp)
+                                    .size(60.dp)
                                     .clip(CircleShape)
                                     .background(SurfaceBright),
                                 contentAlignment = Alignment.Center
@@ -1074,7 +1074,7 @@ private fun AmoledShutterStage(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
                         } else {
@@ -1089,11 +1089,11 @@ private fun AmoledShutterStage(
                 }
 
                 AnimatedVisibility(visible = isRecording) {
-                    Spacer(modifier = Modifier.size(58.dp))
+                    Spacer(modifier = Modifier.size(54.dp))
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Text(
                 text = when {

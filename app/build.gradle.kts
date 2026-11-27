@@ -14,10 +14,10 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.opticrec.vxkqzm"
-    minSdk = 24
+    minSdk = 35
     targetSdk = 36
-    versionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toIntOrNull() ?: 13
-    versionName = providers.environmentVariable("APP_VERSION_NAME").orNull ?: "5.2.0"
+    versionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toIntOrNull() ?: 14
+    versionName = providers.environmentVariable("APP_VERSION_NAME").orNull ?: "6.0.0"
 
     ndk {
       abiFilters += "arm64-v8a"

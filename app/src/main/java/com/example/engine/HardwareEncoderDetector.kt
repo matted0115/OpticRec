@@ -859,6 +859,33 @@ object HardwareEncoderDetector {
             videoCaps.areSizeAndRateSupported(h, w, dFps)
     }
 
+    /**
+     * Estimates real hardware VPU frame-rate throughput at (w, h) even when media_codecs.xml
+     * omits tall aspect ratios like 1080×2400 (which passed live MediaCodec.configure() probing).
+     */
+    private fun estimateHardwareThroughputFps(
+        videoCaps: MediaCodecInfo.VideoCapabilities,
+        w: Int,
+        h: Int
+    ): Int {
+        val targetPixels = w.toDouble() * h.toDouble()
+        if (targetPixels <= 0.0) return 60
+
+        val refSizes = listOf(1920 to 1080, 1280 to 720, 3840 to 2160)
+        var bestEstimated = 0
+        for ((rw, rh) in refSizes) {
+            if (!videoCaps.isSizeSupported(rw, rh)) continue
+            val refRate = runCatching {
+                videoCaps.getAchievableFrameRatesFor(rw, rh)?.upper
+                    ?: videoCaps.getSupportedFrameRatesFor(rw, rh).upper
+            }.getOrNull() ?: continue
+            if (refRate <= 0.0) continue
+            val scaled = ((refRate * rw.toDouble() * rh.toDouble()) / targetPixels).roundToInt()
+            if (scaled > bestEstimated) bestEstimated = scaled
+        }
+        return bestEstimated.coerceIn(30, 120)
+    }
+
     private fun getMaxReportedFpsOrientationAgnostic(
         videoCaps: MediaCodecInfo.VideoCapabilities,
         w: Int,
@@ -878,7 +905,9 @@ object HardwareEncoderDetector {
                 0
             }
         }.getOrDefault(0)
-        return max(direct, swapped).coerceIn(30, 120)
+        val reported = max(direct, swapped)
+        if (reported > 0) return reported.coerceIn(30, 120)
+        return estimateHardwareThroughputFps(videoCaps, w, h)
     }
 
     private fun getAchievableFpsCeiling(
@@ -909,6 +938,11 @@ object HardwareEncoderDetector {
         h: Int,
         fps: Int
     ): Boolean {
+        val xmlKnowsSize = videoCaps.isSizeSupported(w, h) || videoCaps.isSizeSupported(h, w)
+        if (!xmlKnowsSize) {
+            // Size passed live configure() probe beyond stale XML table: check real VPU throughput
+            return estimateHardwareThroughputFps(videoCaps, w, h) >= (fps * 0.88).roundToInt()
+        }
         if (!isSizeAndRateSupportedOrientationAgnostic(videoCaps, w, h, fps)) {
             return false
         }
@@ -924,7 +958,7 @@ object HardwareEncoderDetector {
         }.getOrNull()
         val bestAchievable = listOfNotNull(directAchievable, swappedAchievable).maxOrNull()
         if (bestAchievable != null) {
-            return bestAchievable >= (fps * 0.92)
+            return bestAchievable >= (fps * 0.90)
         }
         return true
     }
@@ -937,26 +971,25 @@ object HardwareEncoderDetector {
         explicitUserChoice: Boolean,
         displayMaxHz: Int
     ): Int {
+        val panelCap = displayMaxHz.coerceIn(60, 120)
         if (!explicitUserChoice) {
+            // In AUTO mode, match the panel's native refresh rate (60/90/120 Hz) whenever hardware supports it
             val steps = listOf(120, 90, 60, 30).filter { it <= desiredFps }
             for (step in steps) {
                 if (isAchievableFpsSupported(candidate.videoCaps, width, height, step)) {
                     return step
                 }
             }
-            return desiredFps.coerceIn(30, 60)
+            return desiredFps.coerceIn(30, panelCap)
         }
 
-        if (isAchievableFpsSupported(candidate.videoCaps, width, height, desiredFps)) {
-            return desiredFps
-        }
-        if (candidate.isHardware && desiredFps <= max(90, displayMaxHz) &&
-            isSizeAndRateSupportedOrientationAgnostic(candidate.videoCaps, width, height, desiredFps)
-        ) {
+        // Explicit user FPS selection (60 / 90 / 120): always honor up to panel refresh rate on HW codecs;
+        // runtime ScreenRecordingEngine Tier 5 still safely steps down only if HAL rejects at configure().
+        if (candidate.isHardware && desiredFps <= panelCap) {
             return desiredFps
         }
         val reportedMax = getMaxReportedFpsOrientationAgnostic(candidate.videoCaps, width, height)
-        return desiredFps.coerceIn(30, max(60, min(reportedMax, max(60, displayMaxHz))))
+        return desiredFps.coerceIn(30, max(60, min(reportedMax, panelCap)))
     }
 
     private fun calculateDistinctBitrate(

@@ -45,6 +45,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class UiNotification(
+    val message: String,
+    val showLibraryAction: Boolean = false
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
@@ -101,8 +106,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingRecordings = MutableStateFlow(false)
     val isLoadingRecordings: StateFlow<Boolean> = _isLoadingRecordings.asStateFlow()
 
-    private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+    private val _snackbarMessages = MutableSharedFlow<UiNotification>(extraBufferCapacity = 4)
+    val snackbarMessages: SharedFlow<UiNotification> = _snackbarMessages.asSharedFlow()
 
     private var countdownJob: Job? = null
 
@@ -120,12 +125,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             R.string.msg_recording_saved
                         }
-                        _snackbarMessages.tryEmit(appContext.getString(savedMsgRes))
+                        _snackbarMessages.tryEmit(
+                            UiNotification(
+                                message = appContext.getString(savedMsgRes),
+                                showLibraryAction = true
+                            )
+                        )
                         refreshHardwareProfile()
                         refreshRecordings()
                     }
                     is RecordingEvent.Error -> {
-                        _snackbarMessages.tryEmit(event.message)
+                        _snackbarMessages.tryEmit(UiNotification(event.message))
                     }
                 }
             }
@@ -258,9 +268,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (recordingsRepo.deleteRecording(video)) {
                 refreshHardwareProfile()
                 refreshRecordings()
-                _snackbarMessages.tryEmit("Deleted ${video.displayName}")
+                _snackbarMessages.tryEmit(UiNotification("Deleted ${video.displayName}"))
             } else {
-                _snackbarMessages.tryEmit("Unable to delete recording")
+                _snackbarMessages.tryEmit(UiNotification("Unable to delete recording"))
             }
         }
     }
@@ -269,15 +279,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (recordingsRepo.renameRecording(video, newName)) {
                 refreshRecordings()
-                _snackbarMessages.tryEmit("Recording renamed")
+                _snackbarMessages.tryEmit(UiNotification("Recording renamed"))
             } else {
-                _snackbarMessages.tryEmit("Unable to rename recording")
+                _snackbarMessages.tryEmit(UiNotification("Unable to rename recording"))
             }
         }
     }
 
     fun emitMessage(message: String) {
-        _snackbarMessages.tryEmit(message)
+        _snackbarMessages.tryEmit(UiNotification(message))
     }
 
     override fun onCleared() {

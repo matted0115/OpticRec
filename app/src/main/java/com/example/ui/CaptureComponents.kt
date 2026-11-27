@@ -302,7 +302,7 @@ internal fun AudioSourceGrid(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         items.forEach { (option, icon, supported) ->
             val isSelected = option == selected
@@ -328,16 +328,16 @@ internal fun AudioSourceGrid(
                     }
                 },
                 enabled = canClick,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(15.dp),
                 color = containerColor,
                 border = BorderStroke(if (isSelected) 1.25.dp else 1.dp, borderColor),
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 64.dp)
+                    .heightIn(min = 58.dp)
                     .testTag("audio_option_${option.name.lowercase()}")
             ) {
                 Column(
-                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -345,12 +345,12 @@ internal fun AudioSourceGrid(
                         imageVector = icon,
                         contentDescription = option.label,
                         tint = contentColor,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(modifier = Modifier.height(5.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = option.shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = contentColor,

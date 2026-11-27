@@ -161,16 +161,7 @@ class ScreenRecordingEngine(
         if (!isRunning.compareAndSet(false, true)) return
 
         try {
-            setupOutputMuxer()
-            setupVideoEncoder()
-            if (actualRotationDegrees != 0) {
-                runCatching { mediaMuxer?.setOrientationHint(actualRotationDegrees) }
-            }
-
-            val audioReady = setupAudioPipeline()
-            expectAudioTrack = audioReady
-
-            // Android 14/15 MANDATORY: register MediaProjection.Callback BEFORE createVirtualDisplay
+            // Android 15 MANDATORY: register MediaProjection.Callback BEFORE any capture (AudioPlaybackCapture OR VirtualDisplay)
             val callback = object : MediaProjection.Callback() {
                 override fun onStop() {
                     Log.i(TAG, "MediaProjection stopped by system")
@@ -183,6 +174,15 @@ class ScreenRecordingEngine(
             }
             projectionCallback = callback
             mediaProjection.registerCallback(callback, Handler(Looper.getMainLooper()))
+
+            setupOutputMuxer()
+            setupVideoEncoder()
+            if (actualRotationDegrees != 0) {
+                runCatching { mediaMuxer?.setOrientationHint(actualRotationDegrees) }
+            }
+
+            val audioReady = setupAudioPipeline()
+            expectAudioTrack = audioReady
 
             val codecSurface = inputSurface
                 ?: throw IllegalStateException("Video encoder input surface missing")
@@ -242,6 +242,7 @@ class ScreenRecordingEngine(
         if (isPaused.compareAndSet(false, true)) {
             glPacer?.setPaused(true)
             audioLevelBits.set(0f.toRawBits())
+            measuredFps.set(0)
             synchronized(micRingLock) {
                 micReadPos = 0
                 micWritePos = 0
@@ -962,7 +963,10 @@ class ScreenRecordingEngine(
                             }
                         }
 
-                        if (!isPaused.get() && muxerStarted && videoTrackIndex >= 0) {
+                        if (isPaused.get()) {
+                            fpsWindowStartNs = 0L
+                            fpsWindowFrames = 0
+                        } else if (muxerStarted && videoTrackIndex >= 0) {
                             val waitingForKey = awaitKeyFrame.get()
                             if (!waitingForKey || isKeyFrame) {
                                 if (waitingForKey && isKeyFrame) {

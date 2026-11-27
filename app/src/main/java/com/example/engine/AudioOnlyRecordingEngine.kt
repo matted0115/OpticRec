@@ -114,12 +114,7 @@ class AudioOnlyRecordingEngine(
         if (!isRunning.compareAndSet(false, true)) return
 
         try {
-            setupOutputMuxer()
-            val ready = setupAudioPipeline()
-            if (!ready) {
-                throw IllegalStateException("Unable to initialize internal or microphone audio capture")
-            }
-
+            // Android 15 MANDATORY: register MediaProjection.Callback BEFORE AudioPlaybackCaptureConfiguration
             if (mediaProjection != null) {
                 val cb = object : MediaProjection.Callback() {
                     override fun onStop() {
@@ -129,6 +124,12 @@ class AudioOnlyRecordingEngine(
                 }
                 projectionCallback = cb
                 mediaProjection.registerCallback(cb, Handler(Looper.getMainLooper()))
+            }
+
+            setupOutputMuxer()
+            val ready = setupAudioPipeline()
+            if (!ready) {
+                throw IllegalStateException("Unable to initialize internal or microphone audio capture")
             }
 
             startWorkerThreads()

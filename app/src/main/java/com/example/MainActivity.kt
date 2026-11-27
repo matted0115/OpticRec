@@ -19,6 +19,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,8 +47,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,6 +97,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
+        preferHighestRefreshRateMode()
         handleIncomingIntent(intent)
 
         setContent {
@@ -116,6 +121,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun preferHighestRefreshRateMode() {
+        runCatching {
+            val activeDisplay = display ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.modeId != currentMode.modeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
+            }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -167,6 +190,7 @@ private fun OpticRecApp(
     var currentTab by rememberSaveable { mutableStateOf(AppTab.CAPTURE) }
     var showHardwareSheet by remember { mutableStateOf(false) }
     var playingVideo by remember { mutableStateOf<RecordedVideo?>(null) }
+    var isAwaitingConsent by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -175,14 +199,23 @@ private fun OpticRecApp(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.snackbarMessages.collect { message ->
-            snackbarHostState.showSnackbar(message)
+        viewModel.snackbarMessages.collect { notification ->
+            val result = snackbarHostState.showSnackbar(
+                message = notification.message,
+                actionLabel = if (notification.showLibraryAction) "View" else null,
+                duration = if (notification.showLibraryAction) SnackbarDuration.Short else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed && notification.showLibraryAction) {
+                currentTab = AppTab.LIBRARY
+                viewModel.refreshRecordings()
+            }
         }
     }
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        isAwaitingConsent = false
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             viewModel.startRecordingWithProjection(
@@ -197,20 +230,23 @@ private fun OpticRecApp(
 
     fun launchProjectionPrompt() {
         val mgr = context.getSystemService(MediaProjectionManager::class.java)
-        val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            mgr.createScreenCaptureIntent(
-                MediaProjectionConfig.createConfigForDefaultDisplay()
-            )
-        } else {
-            mgr.createScreenCaptureIntent()
+        val captureIntent = mgr.createScreenCaptureIntent(
+            MediaProjectionConfig.createConfigForDefaultDisplay()
+        )
+        isAwaitingConsent = true
+        runCatching {
+            projectionLauncher.launch(captureIntent)
+        }.onFailure {
+            isAwaitingConsent = false
+            viewModel.emitMessage(context.getString(R.string.error_capture_cancelled))
         }
-        projectionLauncher.launch(captureIntent)
     }
 
     fun startCaptureAfterPermissions() {
         if (settings.requiresMediaProjection) {
             launchProjectionPrompt()
         } else {
+            isAwaitingConsent = false
             // Mic-only Audio capture needs no MediaProjection screen-capture dialog
             viewModel.startRecordingWithProjection(
                 resultCode = Activity.RESULT_OK,
@@ -233,6 +269,7 @@ private fun OpticRecApp(
 
         if (settings.captureMode == CaptureMode.AUDIO_ONLY) {
             if (!audioGranted) {
+                isAwaitingConsent = false
                 viewModel.emitMessage(context.getString(R.string.error_audio_only_permission_needed))
                 return@rememberLauncherForActivityResult
             }
@@ -248,6 +285,7 @@ private fun OpticRecApp(
     }
 
     fun requestPermissionsAndStartCapture() {
+        if (isAwaitingConsent) return
         val effectiveAudio = settings.effectiveAudioSource
         val needed = mutableListOf<String>()
         if (effectiveAudio.requiresAudioPermission &&
@@ -258,8 +296,7 @@ private fun OpticRecApp(
         ) {
             needed += Manifest.permission.RECORD_AUDIO
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
+        if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
@@ -268,6 +305,7 @@ private fun OpticRecApp(
         }
 
         if (needed.isNotEmpty()) {
+            isAwaitingConsent = true
             permissionLauncher.launch(needed.toTypedArray())
         } else {
             startCaptureAfterPermissions()
@@ -428,49 +466,56 @@ private fun OpticRecApp(
                     }
                 }
 
-                when (currentTab) {
-                    AppTab.CAPTURE -> {
-                        CaptureScreen(
-                            settings = settings,
-                            hardwareProfile = hardwareProfile,
-                            resolvedConfig = resolvedConfig,
-                            recordingState = recordingState,
-                            onSelectCaptureMode = viewModel::setCaptureMode,
-                            onSelectResolution = viewModel::setResolution,
-                            onSelectOrientation = viewModel::setOrientation,
-                            onSelectAudioSource = viewModel::setAudioSource,
-                            onSelectFps = viewModel::setFpsOption,
-                            onSelectCodec = viewModel::setCodecPreference,
-                            onSelectQuality = viewModel::setBitrateQuality,
-                            onSelectCountdown = viewModel::setCountdown,
-                            onToggleAutoMinimize = viewModel::setAutoMinimize,
-                            onStartCaptureClick = { requestPermissionsAndStartCapture() },
-                            onStopCaptureClick = viewModel::stopRecording,
-                            onPauseClick = viewModel::pauseRecording,
-                            onResumeClick = viewModel::resumeRecording,
-                            onCancelCountdownClick = viewModel::cancelCountdown,
-                            onOpenHardwareSheet = { showHardwareSheet = true },
-                            onOpenBatterySettings = onOpenBatterySettings,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                Crossfade(
+                    targetState = currentTab,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "tab_crossfade",
+                    modifier = Modifier.weight(1f)
+                ) { tab ->
+                    when (tab) {
+                        AppTab.CAPTURE -> {
+                            CaptureScreen(
+                                settings = settings,
+                                hardwareProfile = hardwareProfile,
+                                resolvedConfig = resolvedConfig,
+                                recordingState = recordingState,
+                                onSelectCaptureMode = viewModel::setCaptureMode,
+                                onSelectResolution = viewModel::setResolution,
+                                onSelectOrientation = viewModel::setOrientation,
+                                onSelectAudioSource = viewModel::setAudioSource,
+                                onSelectFps = viewModel::setFpsOption,
+                                onSelectCodec = viewModel::setCodecPreference,
+                                onSelectQuality = viewModel::setBitrateQuality,
+                                onSelectCountdown = viewModel::setCountdown,
+                                onToggleAutoMinimize = viewModel::setAutoMinimize,
+                                onStartCaptureClick = { requestPermissionsAndStartCapture() },
+                                onStopCaptureClick = viewModel::stopRecording,
+                                onPauseClick = viewModel::pauseRecording,
+                                onResumeClick = viewModel::resumeRecording,
+                                onCancelCountdownClick = viewModel::cancelCountdown,
+                                onOpenHardwareSheet = { showHardwareSheet = true },
+                                onOpenBatterySettings = onOpenBatterySettings,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
 
-                    AppTab.LIBRARY -> {
-                        LibraryScreen(
-                            recordings = recordings,
-                            isLoading = isLoadingRecordings,
-                            loadThumbnail = { uri -> viewModel.loadThumbnail(uri) },
-                            onRefresh = viewModel::refreshRecordings,
-                            onPlayVideo = { playingVideo = it },
-                            onShareVideo = { video ->
-                                val intent = viewModel.recordingsRepo.createShareIntent(video)
-                                context.startActivity(Intent.createChooser(intent, "Share recording"))
-                            },
-                            onRenameVideo = viewModel::renameRecording,
-                            onDeleteVideo = viewModel::deleteRecording,
-                            onNavigateToCapture = { currentTab = AppTab.CAPTURE },
-                            modifier = Modifier.weight(1f)
-                        )
+                        AppTab.LIBRARY -> {
+                            LibraryScreen(
+                                recordings = recordings,
+                                isLoading = isLoadingRecordings,
+                                loadThumbnail = { uri -> viewModel.loadThumbnail(uri) },
+                                onRefresh = viewModel::refreshRecordings,
+                                onPlayVideo = { playingVideo = it },
+                                onShareVideo = { video ->
+                                    val intent = viewModel.recordingsRepo.createShareIntent(video)
+                                    context.startActivity(Intent.createChooser(intent, "Share recording"))
+                                },
+                                onRenameVideo = viewModel::renameRecording,
+                                onDeleteVideo = viewModel::deleteRecording,
+                                onNavigateToCapture = { currentTab = AppTab.CAPTURE },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }

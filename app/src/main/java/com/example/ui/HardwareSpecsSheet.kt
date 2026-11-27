@@ -169,9 +169,9 @@ fun HardwareSpecsSheet(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
                         icon = Icons.Rounded.Memory,
-                        label = "Architecture & OS",
-                        value = if (profile.isArm64V8a) "ARM64-V8A" else profile.cpuAbi.uppercase(),
-                        detail = profile.androidVersionLabel,
+                        label = "Target Platform",
+                        value = "ARM64-V8A · API 35+",
+                        detail = "${profile.androidVersionLabel} · ${profile.densityDpi} DPI",
                         valueColor = if (profile.isArm64V8a) StudioEmerald else MaterialTheme.colorScheme.onSurface
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
@@ -214,7 +214,7 @@ fun HardwareSpecsSheet(
                             icon = Icons.Rounded.Storage,
                             label = "Available Storage",
                             value = Formatters.formatFileSize(profile.freeStorageBytes),
-                            detail = "Auto-saves directly to Movies/OpticRec"
+                            detail = "Videos -> Movies/OpticRec · Audio -> Music/OpticRec"
                         )
                     }
                 }

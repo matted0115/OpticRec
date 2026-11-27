@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BitrateQuality
+import com.example.model.CaptureMode
 import com.example.model.CodecPreference
 import com.example.model.CountdownOption
 import com.example.model.HardwareProfile
@@ -73,6 +74,7 @@ fun StudioSettingsSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isAudioOnly = settings.captureMode == CaptureMode.AUDIO_ONLY
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -98,7 +100,11 @@ fun StudioSettingsSheet(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${resolvedConfig.codecDisplayLabel} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)} · 320 kbps Stereo",
+                    text = if (isAudioOnly) {
+                        "M4A AAC-LC · 48 kHz Stereo · 320 kbps"
+                    } else {
+                        "${resolvedConfig.codecDisplayLabel} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)} · 320 kbps Stereo"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -113,53 +119,55 @@ fun StudioSettingsSheet(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    ControlSectionHeader(
-                        icon = Icons.Rounded.Memory,
-                        title = stringResource(R.string.label_encoder),
-                        badge = "${resolvedConfig.codecDisplayLabel} (${resolvedConfig.codecName.substringAfterLast('.').ifBlank { "active" }})"
-                    )
-                    SegmentedPillRow(
-                        options = CodecPreference.entries,
-                        selected = settings.codecPreference,
-                        enabled = !isLocked,
-                        labelProvider = { it.shortLabel },
-                        tagPrefix = "codec_option",
-                        onSelect = onSelectCodec
-                    )
+                    if (!isAudioOnly) {
+                        ControlSectionHeader(
+                            icon = Icons.Rounded.Memory,
+                            title = stringResource(R.string.label_encoder),
+                            badge = "${resolvedConfig.codecDisplayLabel} (${resolvedConfig.codecName.substringAfterLast('.').ifBlank { "active" }})"
+                        )
+                        SegmentedPillRow(
+                            options = CodecPreference.entries,
+                            selected = settings.codecPreference,
+                            enabled = !isLocked,
+                            labelProvider = { it.shortLabel },
+                            tagPrefix = "codec_option",
+                            onSelect = onSelectCodec
+                        )
 
-                    HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = OutlineSubtle)
 
-                    ControlSectionHeader(
-                        icon = Icons.Rounded.HighQuality,
-                        title = stringResource(R.string.label_quality),
-                        badge = Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)
-                    )
-                    SegmentedPillRow(
-                        options = BitrateQuality.entries,
-                        selected = settings.bitrateQuality,
-                        enabled = !isLocked,
-                        labelProvider = { it.label },
-                        tagPrefix = "quality_option",
-                        onSelect = onSelectQuality
-                    )
+                        ControlSectionHeader(
+                            icon = Icons.Rounded.HighQuality,
+                            title = stringResource(R.string.label_quality),
+                            badge = Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)
+                        )
+                        SegmentedPillRow(
+                            options = BitrateQuality.entries,
+                            selected = settings.bitrateQuality,
+                            enabled = !isLocked,
+                            labelProvider = { it.label },
+                            tagPrefix = "quality_option",
+                            onSelect = onSelectQuality
+                        )
 
-                    HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = OutlineSubtle)
 
-                    ControlSectionHeader(
-                        icon = Icons.Rounded.ScreenRotation,
-                        title = stringResource(R.string.label_orientation),
-                        badge = "${resolvedConfig.width}×${resolvedConfig.height}"
-                    )
-                    SegmentedPillRow(
-                        options = OrientationOption.entries,
-                        selected = settings.orientation,
-                        enabled = !isLocked,
-                        labelProvider = { it.label },
-                        tagPrefix = "orientation_option",
-                        onSelect = onSelectOrientation
-                    )
+                        ControlSectionHeader(
+                            icon = Icons.Rounded.ScreenRotation,
+                            title = stringResource(R.string.label_orientation),
+                            badge = "${resolvedConfig.width}×${resolvedConfig.height}"
+                        )
+                        SegmentedPillRow(
+                            options = OrientationOption.entries,
+                            selected = settings.orientation,
+                            enabled = !isLocked,
+                            labelProvider = { it.label },
+                            tagPrefix = "orientation_option",
+                            onSelect = onSelectOrientation
+                        )
 
-                    HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = OutlineSubtle)
+                    }
 
                     ControlSectionHeader(
                         icon = Icons.Rounded.Timer,

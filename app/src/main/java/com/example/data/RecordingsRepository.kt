@@ -324,7 +324,8 @@ class RecordingsRepository(private val context: Context) {
 
         val bitmap: Bitmap? = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.loadThumbnail(uri, Size(480, 270), null)
+                // Crisp 720x405 preview tailored for 480 DPI (xxxhdpi) One UI 7 full-width cards
+                context.contentResolver.loadThumbnail(uri, Size(720, 405), null)
             } else {
                 val retriever = MediaMetadataRetriever()
                 try {
@@ -344,8 +345,9 @@ class RecordingsRepository(private val context: Context) {
 
     suspend fun deleteRecording(video: RecordedVideo): Boolean = withContext(Dispatchers.IO) {
         thumbnailCache.remove(video.uri.toString())
-        metaCache.remove("v:${video.id}:${video.sizeBytes}")
-        metaCache.remove("a:${video.id}:${video.sizeBytes}")
+        val rawId = video.id and ((1L shl 52) - 1L)
+        metaCache.remove("v:$rawId:${video.sizeBytes}")
+        metaCache.remove("a:$rawId:${video.sizeBytes}")
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 context.contentResolver.delete(video.uri, null, null) > 0
@@ -371,6 +373,9 @@ class RecordingsRepository(private val context: Context) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
+                        if (video.isAudioOnly) {
+                            put(MediaStore.Audio.Media.TITLE, sanitized)
+                        }
                     }
                     context.contentResolver.update(video.uri, values, null, null) > 0
                 } else {

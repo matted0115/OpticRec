@@ -96,7 +96,14 @@ class ScreenRecordService : Service() {
             val intent = Intent(context, ScreenRecordService::class.java).apply {
                 this.action = action
             }
-            context.startService(intent)
+            runCatching {
+                context.startService(intent)
+            }.onFailure { err ->
+                Log.w(TAG, "Control action $action ignored (service inactive): ${err.message}")
+                if (action == ACTION_STOP) {
+                    RecordingSessionController.updateState(RecordingState.Idle)
+                }
+            }
         }
     }
 
