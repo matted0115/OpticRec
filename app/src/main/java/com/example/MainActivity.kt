@@ -33,6 +33,8 @@ import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -306,14 +308,27 @@ private fun OpticRecApp(
                                     viewModel.refreshRecordings()
                                 },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (currentTab == AppTab.LIBRARY) {
-                                            Icons.Rounded.VideoLibrary
-                                        } else {
-                                            Icons.Outlined.VideoLibrary
-                                        },
-                                        contentDescription = stringResource(R.string.nav_library)
-                                    )
+                                    BadgedBox(
+                                        badge = {
+                                            if (recordings.isNotEmpty()) {
+                                                Badge(
+                                                    containerColor = OpticalWhite,
+                                                    contentColor = AmoledBlack
+                                                ) {
+                                                    Text(text = recordings.size.coerceAtMost(99).toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (currentTab == AppTab.LIBRARY) {
+                                                Icons.Rounded.VideoLibrary
+                                            } else {
+                                                Icons.Outlined.VideoLibrary
+                                            },
+                                            contentDescription = stringResource(R.string.nav_library)
+                                        )
+                                    }
                                 },
                                 label = { Text(stringResource(R.string.nav_library)) },
                                 colors = NavigationBarItemDefaults.colors(

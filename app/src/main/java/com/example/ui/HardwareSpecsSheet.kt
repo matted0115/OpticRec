@@ -143,13 +143,13 @@ fun HardwareSpecsSheet(
                         value = "${resolved.width} × ${resolved.height}",
                         detail = when {
                             isExactNative && resolved.rotationDegrees == 90 ->
-                                "1:1 Native via GPU 90° Rotation (${resolved.encoderWidth}×${resolved.encoderHeight})"
+                                "1:1 Pixel-Exact via GPU 90° Rotation (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709 SDR"
                             isExactNative ->
-                                "1:1 Native Full-Resolution · Full-Range BT.709"
+                                "1:1 Pixel-Exact Native · BT.709 SDR Original Color"
                             resolved.isDownscaledByHardwareLimit ->
-                                "Hardware encoder silicon ceiling is ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight}; preserving exact aspect ratio"
+                                "Hardware encoder silicon ceiling is ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight}; exact aspect ratio preserved"
                             else ->
-                                "Scaled Output · Full-Range BT.709"
+                                "Scaled Output · BT.709 SDR Original Color"
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -99,8 +100,10 @@ import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.SurfaceBright
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfacePitch
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -131,7 +134,7 @@ fun CaptureScreen(
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
 
     val cardBorderBrush = remember {
-        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.72f), OutlineHairline))
+        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.78f), OutlineHairline))
     }
 
     val isQhdOrHigher = min(hardwareProfile.nativeWidth, hardwareProfile.nativeHeight) > 1080
@@ -189,7 +192,7 @@ fun CaptureScreen(
                 onOpenHardwareSheet = onOpenHardwareSheet
             )
 
-            // Straightforward 3-Row Control Deck (FPS · Audio · Resolution)
+            // Straightforward 3-Row Control Deck + Quick Encoding Summary Strip
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = SurfaceCard,
@@ -202,11 +205,12 @@ fun CaptureScreen(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    val panelHz = max(hardwareProfile.currentRefreshRateHz, hardwareProfile.maxRefreshRateHz)
                     ControlSectionHeader(
                         icon = Icons.Rounded.Speed,
                         title = stringResource(R.string.label_frame_rate),
                         badge = if (settings.fpsOption == FpsOption.AUTO) {
-                            "${resolvedConfig.fps} FPS · ${hardwareProfile.currentRefreshRateHz} Hz screen"
+                            "${resolvedConfig.fps} FPS · $panelHz Hz display"
                         } else {
                             "${resolvedConfig.fps} FPS locked"
                         }
@@ -259,6 +263,53 @@ fun CaptureScreen(
                         tagPrefix = "res_option",
                         onSelect = onSelectResolution
                     )
+
+                    // Compact 1-tap Encoding & Studio Settings Footer Strip
+                    Surface(
+                        onClick = { showSettingsSheet = true },
+                        enabled = !isLocked,
+                        shape = RoundedCornerShape(16.dp),
+                        color = SurfacePitch,
+                        border = BorderStroke(1.dp, OutlineSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("encoding_summary_row")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else StudioAmber)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${resolvedConfig.codecDisplayLabel} · ${settings.bitrateQuality.label} · ${settings.countdown.label} timer",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = stringResource(R.string.label_advanced_options),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -328,7 +379,7 @@ private fun StudioHeaderBar(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS",
+                    text = "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS · Zero-Lag Engine",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -502,10 +553,10 @@ private fun AmoledShutterStage(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(glowColor.copy(alpha = alpha), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.56f),
+                        center = Offset(size.width * 0.5f, size.height * 0.57f),
                         radius = radius
                     ),
-                    center = Offset(size.width * 0.5f, size.height * 0.56f),
+                    center = Offset(size.width * 0.5f, size.height * 0.57f),
                     radius = radius
                 )
             }
@@ -576,14 +627,21 @@ private fun AmoledShutterStage(
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${recordingState.activeWidth}×${recordingState.activeHeight} · $shownFps FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, OutlineHairline)
+                ) {
+                    Text(
+                        text = "${recordingState.activeWidth}×${recordingState.activeHeight} · $shownFps FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (shownFps >= 55) StudioEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
                 if (recordingState.activeAudioLabel != AudioSourceOption.MUTE.shortLabel) {
                     Spacer(modifier = Modifier.height(10.dp))
                     LiveAudioLevelMeter(
@@ -625,40 +683,63 @@ private fun AmoledShutterStage(
                         resolvedConfig.height == hardwareProfile.nativeHeight) ||
                     (resolvedConfig.width == hardwareProfile.nativeHeight &&
                         resolvedConfig.height == hardwareProfile.nativeWidth)
+                val displayHz = max(hardwareProfile.currentRefreshRateHz, hardwareProfile.maxRefreshRateHz)
 
-                // Always display the phone's TRUE physical screen resolution clearly as the headline
-                Text(
-                    text = "${hardwareProfile.nativeWidth} × ${hardwareProfile.nativeHeight}",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(5.dp))
-                if (isExactNative) {
+                // True physical phone display resolution + refresh rate badge
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = "1:1 Native · ${resolvedConfig.fps} FPS · ${settings.bitrateQuality.label} · ${resolvedConfig.codecDisplayLabel}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "${hardwareProfile.nativeWidth} × ${hardwareProfile.nativeHeight}",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                } else {
                     Surface(
-                        onClick = onOpenHardwareSheet,
-                        shape = RoundedCornerShape(50),
-                        color = SurfaceCard,
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceElevated,
                         border = BorderStroke(1.dp, OutlineHairline)
                     ) {
                         Text(
-                            text = if (resolvedConfig.isDownscaledByHardwareLimit) {
-                                "Capture ${resolvedConfig.width}×${resolvedConfig.height} (Chip Max) · ${resolvedConfig.fps} FPS"
-                            } else {
-                                "Capture ${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}"
+                            text = "${displayHz}Hz",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(7.dp))
+
+                Surface(
+                    onClick = onOpenHardwareSheet,
+                    shape = RoundedCornerShape(50),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, OutlineHairline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(StudioEmerald)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                isExactNative ->
+                                    "1:1 Native · ${resolvedConfig.fps} FPS · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)}"
+                                resolvedConfig.isDownscaledByHardwareLimit ->
+                                    "Capture ${resolvedConfig.width}×${resolvedConfig.height} (Chip Max) · ${resolvedConfig.fps} FPS"
+                                else ->
+                                    "Capture ${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -704,20 +785,20 @@ private fun AmoledShutterStage(
             }
             Box(
                 modifier = Modifier
-                    .size(124.dp)
+                    .size(126.dp)
                     .drawBehind {
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val outerR = size.minDimension / 2f - 1.dp.toPx()
                         val innerTickR = outerR - 5.dp.toPx()
                         val tickColor = if (isRecording) {
-                            RecordCrimson.copy(alpha = 0.55f)
+                            RecordCrimson.copy(alpha = 0.60f)
                         } else {
                             OutlineHighlight.copy(alpha = 0.85f)
                         }
-                        for (i in 0 until 36) {
-                            val angleRad = (i * 10.0) * (PI / 180.0)
-                            val major = i % 3 == 0
-                            val startR = if (major) innerTickR - 2.dp.toPx() else innerTickR
+                        for (i in 0 until 48) {
+                            val angleRad = (i * 7.5) * (PI / 180.0)
+                            val major = i % 4 == 0
+                            val startR = if (major) innerTickR - 2.5.dp.toPx() else innerTickR
                             drawLine(
                                 color = tickColor,
                                 start = Offset(

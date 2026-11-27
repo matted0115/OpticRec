@@ -415,14 +415,14 @@ class ScreenRecordingEngine(
 
         var configured: MediaCodec? = null
 
-        // Tier 1: Full Mastering on selected hardware codec
+        // Tier 1: Full Mastering on selected hardware codec (BT.709 SDR Limited — matches Android Surface->YUV CSC)
         configured = tryConfigureNamed(
             w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-            includeProfile = true, includeColorMeta = true, fullRangeColor = true,
+            includeProfile = true, includeColorMeta = true, fullRangeColor = false,
             includeRealtimeClock = true, includeVbr = true, disableBFrames = true
         )
 
-        // Tier 2: Standard BT.709 + VBR + Realtime Clock + 0 B-frames
+        // Tier 2: Standard BT.709 + VBR + Realtime Clock + 0 B-frames (drops explicit Profile/Level)
         if (configured == null) {
             configured = tryConfigureNamed(
                 w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
@@ -835,7 +835,8 @@ class ScreenRecordingEngine(
 
     private fun startWorkerThreads(audioReady: Boolean) {
         videoDrainThread = thread(name = "OpticRec-VideoDrain") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            // Keep at DEFAULT priority so foreground app UI and SurfaceFlinger never lag or freeze
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
             drainVideoEncoder()
         }
 

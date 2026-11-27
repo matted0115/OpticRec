@@ -72,7 +72,8 @@ object HardwareEncoderDetector {
         val candidate: EncoderCandidate,
         val size: ResolvedSurfaceSize,
         val achievableFps: Int,
-        val meetsTargetFps: Boolean
+        val meetsDesiredFps: Boolean,
+        val meets60Fps: Boolean
     ) {
         val pixelArea: Long
             get() = size.displayW.toLong() * size.displayH.toLong()
@@ -149,6 +150,39 @@ object HardwareEncoderDetector {
         )
     }
 
+    /**
+     * Zero-jank initial config for instant UI boot before async MediaCodec.configure() probing completes.
+     */
+    fun buildFastInitialConfig(context: Context): ResolvedEncoderConfig {
+        val (nativeW, nativeH, densityDpi) = getNativeDisplayMetrics(context)
+        val (currentHz, maxHz) = getRefreshRates(context)
+        val evenW = max(320, (nativeW / 2) * 2)
+        val evenH = max(320, (nativeH / 2) * 2)
+        val fps = if (max(currentHz, maxHz) >= 60) 60 else 30
+        return ResolvedEncoderConfig(
+            codecName = "",
+            mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
+            codecDisplayLabel = "H.264 HW",
+            isHardwareAccelerated = true,
+            width = evenW,
+            height = evenH,
+            encoderWidth = evenW,
+            encoderHeight = evenH,
+            rotationDegrees = 0,
+            isDownscaledByHardwareLimit = false,
+            densityDpi = densityDpi,
+            fps = fps,
+            bitrateBps = 18_000_000,
+            supportsVbr = true,
+            preferredProfile = null,
+            preferredLevel = null,
+            maxSupportedWidth = max(evenW, evenH),
+            maxSupportedHeight = max(evenW, evenH),
+            widthAlignment = 2,
+            heightAlignment = 2
+        )
+    }
+
     fun resolveConfig(
         context: Context,
         settings: RecordingSettings
@@ -168,11 +202,12 @@ object HardwareEncoderDetector {
             option = settings.resolution
         )
 
+        val panelTargetHz = max(currentHz, maxHz)
         val desiredFps = when (settings.fpsOption) {
             FpsOption.AUTO -> when {
-                currentHz >= 90 -> 90
-                currentHz >= 60 -> 60
-                else -> currentHz.coerceIn(30, 60)
+                panelTargetHz >= 90 -> 90
+                panelTargetHz >= 60 -> 60
+                else -> panelTargetHz.coerceIn(30, 60)
             }
             FpsOption.FPS_60 -> 60
             FpsOption.FPS_90 -> 90
@@ -313,30 +348,37 @@ object HardwareEncoderDetector {
             val scoredChoices = allHw.mapNotNull { candidate ->
                 val resolved = probeNativeSizeOnCodec(candidate, rawW, rawH)
                     ?: probeLargestWorkingSize(candidate, rawW, rawH)
-                val targetCheckFps = desiredFps.coerceAtMost(60)
                 val achievable = getAchievableFpsCeiling(
                     candidate.videoCaps,
                     resolved.encoderW,
                     resolved.encoderH
                 )
-                val meetsFps = isAchievableFpsSupported(
+                val meetsDesired = isAchievableFpsSupported(
                     candidate.videoCaps,
                     resolved.encoderW,
                     resolved.encoderH,
-                    targetCheckFps
+                    desiredFps
+                )
+                val meets60 = isAchievableFpsSupported(
+                    candidate.videoCaps,
+                    resolved.encoderW,
+                    resolved.encoderH,
+                    desiredFps.coerceAtMost(60)
                 )
                 ScoredCodecChoice(
                     candidate = candidate,
                     size = resolved,
                     achievableFps = achievable,
-                    meetsTargetFps = meetsFps
+                    meetsDesiredFps = meetsDesired,
+                    meets60Fps = meets60
                 )
             }
 
             val bestAuto = scoredChoices.sortedWith(
                 compareByDescending<ScoredCodecChoice> { !it.size.isDownscaled }
                     .thenByDescending { it.pixelArea }
-                    .thenByDescending { it.meetsTargetFps }
+                    .thenByDescending { it.meetsDesiredFps }
+                    .thenByDescending { it.meets60Fps }
                     .thenByDescending { it.isAvc }
                     .thenByDescending { it.achievableFps }
             ).firstOrNull()
@@ -533,7 +575,7 @@ object HardwareEncoderDetector {
         val capLong = max(candidate.videoCaps.supportedWidths.upper, candidate.videoCaps.supportedHeights.upper)
         val capShort = min(candidate.videoCaps.supportedWidths.upper, candidate.videoCaps.supportedHeights.upper)
 
-        val longEdgeSteps = listOf(2368, 2304, 2240, 2160, 2048, 2000, capLong, 1920, 1600, 1280)
+        val longEdgeSteps = listOf(2368, 2304, 2240, 2160, 2048, 2000, 1984, 1952, 1936, capLong, 1920, 1600, 1280)
             .filter { it in 640 until rawLong }
             .distinct()
             .sortedDescending()
@@ -830,18 +872,18 @@ object HardwareEncoderDetector {
         candidate: EncoderCandidate
     ): Int {
         val pixelsPerSec = width.toDouble() * height.toDouble() * fps.toDouble()
-        // Tuned for crisp screen recording without CABAC entropy overload on mid-range VPUs
-        val masterBpp = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 0.12 else 0.16
-        val maxCeiling = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 36_000_000L else 48_000_000L
-        val idealMasterBps = (pixelsPerSec * masterBpp).toLong().coerceIn(8_000_000L, maxCeiling)
+        // Studio-grade visually lossless bitrate curves balanced cleanly for real-time mobile VPUs
+        val masterBpp = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 0.16 else 0.22
+        val maxCeiling = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) 48_000_000L else 60_000_000L
+        val idealMasterBps = (pixelsPerSec * masterBpp).toLong().coerceIn(10_000_000L, maxCeiling)
 
         val codecUpper = candidate.videoCaps.bitrateRange.upper.toLong()
         val codecLower = candidate.videoCaps.bitrateRange.lower.toLong().coerceAtLeast(2_000_000L)
 
-        val effectiveCeiling = if (codecUpper >= 8_000_000L) {
+        val effectiveCeiling = if (codecUpper >= 10_000_000L) {
             min(idealMasterBps, codecUpper)
         } else {
-            idealMasterBps.coerceAtMost(28_000_000L)
+            idealMasterBps.coerceAtMost(36_000_000L)
         }
 
         val targetRaw = (effectiveCeiling * quality.ceilingFraction).toLong()

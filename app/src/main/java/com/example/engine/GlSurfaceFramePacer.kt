@@ -27,20 +27,17 @@ import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
 /**
- * Zero-copy GPU OpenGL ES 2.0 + EGL14 Constant Frame Rate (CFR) Surface Frame Pacer.
+ * Zero-copy, zero-lag OpenGL ES 2.0 + EGL14 Constant Frame Rate (CFR) Surface Frame Pacer.
  *
- * Pipeline:
- *   VirtualDisplay -> Surface(SurfaceTexture [GL_TEXTURE_EXTERNAL_OES])
- *                  -> Full-screen textured quad on GPU (< 0.4ms, zero CPU copy)
- *                  -> MediaCodec EGLSurface with exact EGLExt.eglPresentationTimeANDROID()
- *
- * Solves two root Android 14/15 screen recording issues simultaneously:
- * 1. Eliminates 40–45 FPS VFR drops caused by SurfaceFlinger idle gaps, Samsung One UI 7
- *    Adaptive Refresh Rate throttling, and inaccurate KEY_REPEAT_PREVIOUS_FRAME_AFTER timers.
- *    Emits frames on a drift-free monotonic 60.00 / 90.00 FPS schedule with exact PTS.
- * 2. Performs zero-cost 90-degree CCW GPU rotation when a portrait screen (e.g. 1080x2400)
- *    is paired with a landscape-oriented hardware VPU (e.g. 2400x1080 + orientationHint=90),
- *    preserving 1:1 native screen pixels without downscaling to 864x1920.
+ * Engineered for zero device lag and pixel-identical quality:
+ * 1. Runs at standard foreground-friendly thread priority (never URGENT_DISPLAY) and uses pure
+ *    hrtimer LockSupport.parkNanos() with ZERO CPU spin-wait loops — foreground apps, games, and
+ *    SurfaceFlinger NEVER freeze or stutter while recording.
+ * 2. Uses GL_NEAREST sampling when capture and encoder dimensions match 1:1 (including 90° rotation)
+ *    so UI text, icons, and thin edges remain 100% pixel-identical without bilinear softening.
+ *    Uses GL_LINEAR only when hardware downscaling is active.
+ * 3. Emits drift-free monotonic 60/90 FPS timestamps anchored to wall clock so recorded videos
+ *    achieve true sustained target FPS without 40–45 FPS static-screen drops.
  */
 internal class GlSurfaceFramePacer(
     private val codecInputSurface: Surface,
@@ -112,6 +109,13 @@ internal class GlSurfaceFramePacer(
     @Volatile
     private var virtualDisplaySurface: Surface? = null
 
+    private val isExactPixelMatch: Boolean
+        get() = if (rotationDegrees == 90 || rotationDegrees == 270) {
+            captureWidth == encoderHeight && captureHeight == encoderWidth
+        } else {
+            captureWidth == encoderWidth && captureHeight == encoderHeight
+        }
+
     @Throws(Exception::class)
     fun start(): Surface {
         if (!running.compareAndSet(false, true)) {
@@ -123,7 +127,8 @@ internal class GlSurfaceFramePacer(
         val initError = AtomicReference<Throwable?>(null)
 
         pacerThread = thread(name = "OpticRec-GlPacer") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            // Keep at DEFAULT priority so foreground app UI / RenderThread / SurfaceFlinger NEVER lag
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
             var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
             var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
             var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -134,7 +139,6 @@ internal class GlSurfaceFramePacer(
             var cbThread: HandlerThread? = null
 
             try {
-                // 1. Initialize EGL14 and bind MediaCodec's input Surface
                 eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
                 if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
                     throw IllegalStateException("eglGetDisplay failed")
@@ -177,17 +181,16 @@ internal class GlSurfaceFramePacer(
                 if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                     throw IllegalStateException("eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
                 }
-                // Never VSync-block on offscreen MediaCodec EGLSurface
+                // Offscreen encoder surface must never stall waiting for display VSync
                 EGL14.eglSwapInterval(eglDisplay, 0)
 
-                // 2. Compile OES shader and create external texture
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
                 val texLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
                 val matrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
                 val samplerLoc = GLES20.glGetUniformLocation(program, "uTexture")
 
-                oesTextureId = createExternalTexture()
+                oesTextureId = createExternalTexture(useNearest = isExactPixelMatch)
 
                 val posBuf = createFloatBuffer(FULL_QUAD_POSITIONS)
                 val texBuf = createFloatBuffer(
@@ -195,8 +198,7 @@ internal class GlSurfaceFramePacer(
                 )
                 val texMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
 
-                // 3. Create SurfaceTexture + Surface for VirtualDisplay on dedicated callback thread
-                cbThread = HandlerThread("OpticRec-FrameNotify", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply {
+                cbThread = HandlerThread("OpticRec-FrameNotify", Process.THREAD_PRIORITY_DEFAULT).apply {
                     start()
                 }
                 callbackThread = cbThread
@@ -213,10 +215,8 @@ internal class GlSurfaceFramePacer(
                 vdSurface = Surface(st)
                 virtualDisplaySurface = vdSurface
 
-                // Signal caller that VirtualDisplay can safely attach to vdSurface
                 readyLatch.countDown()
 
-                // 4. Run precision monotonic CFR render loop
                 runPacerLoop(
                     eglDisplay = eglDisplay,
                     eglSurface = eglSurface,
@@ -311,12 +311,11 @@ internal class GlSurfaceFramePacer(
         val safeFps = targetFps.coerceIn(30, 120)
         val frameIntervalNs = 1_000_000_000L / safeFps
 
-        // Wait briefly for the very first screen frame from VirtualDisplay so frame 0 isn't blank
         val firstWaitDeadlineNs = SystemClock.elapsedRealtimeNanos() + FIRST_FRAME_WAIT_MS * 1_000_000L
         while (running.get() && !firstFrameReceived.get() &&
             SystemClock.elapsedRealtimeNanos() < firstWaitDeadlineNs
         ) {
-            LockSupport.parkNanos(2_000_000L)
+            LockSupport.parkNanos(3_000_000L)
         }
         if (!running.get()) return
 
@@ -327,11 +326,11 @@ internal class GlSurfaceFramePacer(
             }
         }
 
-        // Pre-bind static GL pipeline state once
         GLES20.glViewport(0, 0, encoderWidth, encoderHeight)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glDisable(GLES20.GL_DITHER)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -346,7 +345,7 @@ internal class GlSurfaceFramePacer(
         GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texBuf)
 
         val sessionStartWallNs = SystemClock.elapsedRealtimeNanos()
-        // Use a strictly positive CLOCK_MONOTONIC base so vendor EGL drivers never treat 0L as "auto timestamp"
+        // Positive CLOCK_MONOTONIC base so vendor EGL drivers never treat 0L as auto-timestamp
         val basePtsNs = System.nanoTime().coerceAtLeast(1_000_000_000L)
         var frameIndex = 0L
         var totalPausedNs = 0L
@@ -357,14 +356,13 @@ internal class GlSurfaceFramePacer(
                 if (pauseStartedNs < 0L) {
                     pauseStartedNs = SystemClock.elapsedRealtimeNanos()
                 }
-                // Keep draining SurfaceTexture while paused so SurfaceFlinger buffer queue never blocks
                 if (frameAvailable.compareAndSet(true, false)) {
                     runCatching {
                         surfaceTexture.updateTexImage()
                         surfaceTexture.getTransformMatrix(texMatrix)
                     }
                 }
-                LockSupport.parkNanos(8_000_000L)
+                LockSupport.parkNanos(12_000_000L)
                 continue
             }
 
@@ -373,14 +371,21 @@ internal class GlSurfaceFramePacer(
                 pauseStartedNs = -1L
             }
 
+            // Pure hrtimer park — ZERO busy-spin CPU usage so foreground apps never lag or freeze
             val targetWallNs = sessionStartWallNs + totalPausedNs + frameIndex * frameIntervalNs
-            while (running.get() && !paused.get()) {
-                val remainingNs = targetWallNs - SystemClock.elapsedRealtimeNanos()
-                if (remainingNs <= 0L) break
-                if (remainingNs > 2_000_000L) {
-                    LockSupport.parkNanos(remainingNs - 1_500_000L)
-                } else if (remainingNs > 250_000L) {
-                    Thread.yield()
+            val remainingNs = targetWallNs - SystemClock.elapsedRealtimeNanos()
+            if (remainingNs > 500_000L) {
+                // While waiting for the next pacing slot, keep VirtualDisplay's SurfaceTexture
+                // drained if a newer screen frame arrives so SurfaceFlinger never stalls
+                if (frameAvailable.compareAndSet(true, false)) {
+                    runCatching {
+                        surfaceTexture.updateTexImage()
+                        surfaceTexture.getTransformMatrix(texMatrix)
+                    }
+                }
+                val afterDrainNs = targetWallNs - SystemClock.elapsedRealtimeNanos()
+                if (afterDrainNs > 200_000L) {
+                    LockSupport.parkNanos(afterDrainNs)
                 }
             }
             if (!running.get() || paused.get()) continue
@@ -392,7 +397,7 @@ internal class GlSurfaceFramePacer(
                 }
             }
 
-            // Keep video timeline strictly locked to wall-clock active elapsed time (prevents A/V drift)
+            // Keep video timeline strictly aligned with real wall-clock active elapsed time
             val activeElapsedNs = (SystemClock.elapsedRealtimeNanos() - sessionStartWallNs - totalPausedNs)
                 .coerceAtLeast(0L)
             val expectedFrameIndex = activeElapsedNs / frameIntervalNs
@@ -482,20 +487,21 @@ internal class GlSurfaceFramePacer(
         return shader
     }
 
-    private fun createExternalTexture(): Int {
+    private fun createExternalTexture(useNearest: Boolean): Int {
         val texIds = IntArray(1)
         GLES20.glGenTextures(1, texIds, 0)
         val id = texIds[0]
+        val filter = if (useNearest) GLES20.GL_NEAREST else GLES20.GL_LINEAR
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id)
         GLES20.glTexParameteri(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
             GLES20.GL_TEXTURE_MIN_FILTER,
-            GLES20.GL_LINEAR
+            filter
         )
         GLES20.glTexParameteri(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
             GLES20.GL_TEXTURE_MAG_FILTER,
-            GLES20.GL_LINEAR
+            filter
         )
         GLES20.glTexParameteri(
             GLES11Ext.GL_TEXTURE_EXTERNAL_OES,

@@ -69,7 +69,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = HardwareEncoderDetector.resolveConfig(appContext, RecordingSettings())
+        initialValue = HardwareEncoderDetector.buildFastInitialConfig(appContext)
     )
 
     val recordingState: StateFlow<RecordingState> = RecordingSessionController.state
