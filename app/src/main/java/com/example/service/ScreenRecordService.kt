@@ -103,7 +103,7 @@ class ScreenRecordService : Service() {
     private var activeWidth = 0
     private var activeHeight = 0
     private var activeFps = 60
-    private var activeCodecLabel = "H.265 HW"
+    private var activeCodecLabel = "H.264 HW"
     private var activeAudioLabel = "Internal"
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -195,10 +195,10 @@ class ScreenRecordService : Service() {
                 ?: FpsOption.AUTO,
             codecPreference = intent.getStringExtra(EXTRA_CODEC)
                 ?.let { stored ->
-                    if (stored == "AUTO_BEST") CodecPreference.HEVC_H265
+                    if (stored == "AUTO_BEST") CodecPreference.AUTO
                     else runCatching { CodecPreference.valueOf(stored) }.getOrNull()
                 }
-                ?: CodecPreference.HEVC_H265,
+                ?: CodecPreference.AUTO,
             bitrateQuality = intent.getStringExtra(EXTRA_QUALITY)
                 ?.let { runCatching { BitrateQuality.valueOf(it) }.getOrNull() }
                 ?: BitrateQuality.ADAPTIVE
@@ -397,6 +397,7 @@ class ScreenRecordService : Service() {
                 activeWidth = activeWidth,
                 activeHeight = activeHeight,
                 activeFps = activeFps,
+                measuredFps = if (isPaused) 0 else (eng?.getMeasuredFps() ?: 0),
                 activeCodecLabel = activeCodecLabel,
                 activeAudioLabel = activeAudioLabel
             )

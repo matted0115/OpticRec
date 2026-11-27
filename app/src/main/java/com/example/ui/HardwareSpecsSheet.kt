@@ -45,7 +45,7 @@ import com.example.R
 import com.example.model.HardwareProfile
 import com.example.model.ResolvedEncoderConfig
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
+import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
@@ -91,7 +91,7 @@ fun HardwareSpecsSheet(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · ${stringResource(R.string.hw_sheet_subtitle)}",
+                        text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · ${profile.deviceModel}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -128,36 +128,36 @@ fun HardwareSpecsSheet(
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     SpecRow(
-                        icon = Icons.Rounded.HighQuality,
-                        label = "Active Video Codec",
-                        value = resolved.codecDisplayLabel,
-                        detail = resolved.codecName.ifBlank { resolved.mimeType }
+                        icon = Icons.Rounded.Smartphone,
+                        label = "Phone Display",
+                        value = "${profile.nativeWidth} × ${profile.nativeHeight}",
+                        detail = "${profile.densityDpi} DPI · Active ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz)"
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     val isExactNative =
                         (resolved.width == profile.nativeWidth && resolved.height == profile.nativeHeight) ||
                         (resolved.width == profile.nativeHeight && resolved.height == profile.nativeWidth)
                     SpecRow(
-                        icon = Icons.Rounded.Smartphone,
-                        label = "Phone Display",
-                        value = "${profile.nativeWidth} × ${profile.nativeHeight}",
-                        detail = "${profile.densityDpi} DPI · Panel ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz)"
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
-                    SpecRow(
                         icon = Icons.Rounded.DeveloperBoard,
                         label = "Capture Output",
                         value = "${resolved.width} × ${resolved.height}",
                         detail = when {
                             isExactNative && resolved.rotationDegrees == 90 ->
-                                "1:1 Native via GPU 90° Rotation (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709"
+                                "1:1 Native via GPU 90° Rotation (${resolved.encoderWidth}×${resolved.encoderHeight})"
                             isExactNative ->
                                 "1:1 Native Full-Resolution · Full-Range BT.709"
                             resolved.isDownscaledByHardwareLimit ->
-                                "Hardware VPU Max ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight} · Display ${profile.nativeWidth}×${profile.nativeHeight}"
+                                "Hardware encoder silicon ceiling is ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight}; preserving exact aspect ratio"
                             else ->
                                 "Scaled Output · Full-Range BT.709"
                         }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    SpecRow(
+                        icon = Icons.Rounded.HighQuality,
+                        label = "Active Video Encoder",
+                        value = resolved.codecDisplayLabel,
+                        detail = resolved.codecName.ifBlank { resolved.mimeType }
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
                     SpecRow(
@@ -170,8 +170,8 @@ fun HardwareSpecsSheet(
                     SpecRow(
                         icon = Icons.Rounded.Memory,
                         label = "Architecture & OS",
-                        value = if (profile.isArm64V8a) "ARM64-V8A EXCLUSIVE" else profile.cpuAbi.uppercase(),
-                        detail = "${profile.deviceModel} · ${profile.androidVersionLabel}",
+                        value = if (profile.isArm64V8a) "ARM64-V8A" else profile.cpuAbi.uppercase(),
+                        detail = profile.androidVersionLabel,
                         valueColor = if (profile.isArm64V8a) StudioEmerald else MaterialTheme.colorScheme.onSurface
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
@@ -204,7 +204,7 @@ fun HardwareSpecsSheet(
                         )
                         if (!profile.isBatteryUnrestricted) {
                             TextButton(onClick = onOpenBatterySettings) {
-                                Text(text = "Fix", color = OpticCyan)
+                                Text(text = "Fix", color = OpticalWhite)
                             }
                         }
                     }
@@ -239,7 +239,7 @@ private fun SpecRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = OpticCyan,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
             modifier = Modifier
                 .padding(top = 2.dp)
                 .size(20.dp)

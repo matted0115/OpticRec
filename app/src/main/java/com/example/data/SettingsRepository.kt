@@ -33,9 +33,21 @@ class SettingsRepository(private val context: Context) {
         val BITRATE_QUALITY = stringPreferencesKey("bitrate_quality")
         val COUNTDOWN = stringPreferencesKey("countdown")
         val AUTO_MINIMIZE = booleanPreferencesKey("auto_minimize")
+        val CODEC_AUTO_MIGRATED_V5 = booleanPreferencesKey("codec_auto_migrated_v5")
     }
 
     val settingsFlow: Flow<RecordingSettings> = context.opticRecDataStore.data.map { prefs ->
+        val migratedV5 = prefs[Keys.CODEC_AUTO_MIGRATED_V5] ?: false
+        val storedCodec = prefs[Keys.CODEC_PREF]
+        val resolvedCodec = when {
+            !migratedV5 && (storedCodec == null || storedCodec == "HEVC_H265" || storedCodec == "AUTO_BEST") ->
+                CodecPreference.AUTO
+            storedCodec == "AUTO_BEST" -> CodecPreference.AUTO
+            storedCodec != null -> runCatching { CodecPreference.valueOf(storedCodec) }
+                .getOrDefault(CodecPreference.AUTO)
+            else -> CodecPreference.AUTO
+        }
+
         RecordingSettings(
             resolution = prefs[Keys.RESOLUTION]?.let {
                 runCatching { ResolutionOption.valueOf(it) }.getOrNull()
@@ -49,13 +61,7 @@ class SettingsRepository(private val context: Context) {
             fpsOption = prefs[Keys.FPS_OPTION]?.let {
                 runCatching { FpsOption.valueOf(it) }.getOrNull()
             } ?: FpsOption.AUTO,
-            codecPreference = prefs[Keys.CODEC_PREF]?.let { stored ->
-                if (stored == "AUTO_BEST") {
-                    CodecPreference.HEVC_H265
-                } else {
-                    runCatching { CodecPreference.valueOf(stored) }.getOrNull()
-                }
-            } ?: CodecPreference.HEVC_H265,
+            codecPreference = resolvedCodec,
             bitrateQuality = prefs[Keys.BITRATE_QUALITY]?.let {
                 runCatching { BitrateQuality.valueOf(it) }.getOrNull()
             } ?: BitrateQuality.ADAPTIVE,
@@ -64,6 +70,23 @@ class SettingsRepository(private val context: Context) {
             } ?: CountdownOption.THREE_SEC,
             autoMinimizeOnStart = prefs[Keys.AUTO_MINIMIZE] ?: true
         )
+    }
+
+    /**
+     * One-time upgrade migration so in-place APK updates automatically switch away from the
+     * legacy forced H.265 default (which throttles to 40-45 FPS on mid-range VPUs) to AUTO,
+     * while still respecting any manual codec choice the user makes afterwards.
+     */
+    suspend fun migrateLegacyDefaultsIfNeeded() {
+        context.opticRecDataStore.edit { prefs ->
+            if (prefs[Keys.CODEC_AUTO_MIGRATED_V5] != true) {
+                val stored = prefs[Keys.CODEC_PREF]
+                if (stored == null || stored == "HEVC_H265" || stored == "AUTO_BEST") {
+                    prefs[Keys.CODEC_PREF] = CodecPreference.AUTO.name
+                }
+                prefs[Keys.CODEC_AUTO_MIGRATED_V5] = true
+            }
+        }
     }
 
     suspend fun setResolution(option: ResolutionOption) {
@@ -83,7 +106,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setCodecPreference(option: CodecPreference) {
-        context.opticRecDataStore.edit { it[Keys.CODEC_PREF] = option.name }
+        context.opticRecDataStore.edit {
+            it[Keys.CODEC_PREF] = option.name
+            it[Keys.CODEC_AUTO_MIGRATED_V5] = true
+        }
     }
 
     suspend fun setBitrateQuality(option: BitrateQuality) {

@@ -25,9 +25,10 @@ enum class AudioSourceOption(val label: String, val shortLabel: String) {
 }
 
 enum class ResolutionOption(val label: String, val shortLabel: String) {
-    NATIVE_FULL("Full Native", "Full Native"),
+    NATIVE_FULL("Full Native", "Native"),
     FHD_1080("1080p FHD", "1080p"),
-    HD_720("720p HD", "720p")
+    HD_720("720p HD", "720p"),
+    SD_540("540p Compact", "540p")
 }
 
 enum class OrientationOption(val label: String) {
@@ -37,18 +38,19 @@ enum class OrientationOption(val label: String) {
 }
 
 enum class CodecPreference(val label: String, val shortLabel: String) {
-    HEVC_H265("H.265 (HEVC)", "H.265 HEVC"),
-    AVC_H264("H.264 (AVC)", "H.264 AVC")
+    AUTO("Auto (Fastest HW)", "Auto"),
+    AVC_H264("H.264 (AVC)", "H.264"),
+    HEVC_H265("H.265 (HEVC)", "H.265")
 }
 
 /**
  * Distinct, encoder-aware bitrate tiers that scale cleanly below and up to the
- * hardware encoder's real bitrate ceiling so every setting produces a visible,
- * genuine difference in bitrate even at Native resolution and 90 FPS.
+ * hardware encoder's sustainable bitrate ceiling so every setting produces a
+ * genuine bitrate difference without starving the hardware VPU at 60/90 FPS.
  */
 enum class BitrateQuality(val label: String, val ceilingFraction: Double) {
-    STANDARD("Standard", 0.36),
-    HIGH("High", 0.58),
+    STANDARD("Standard", 0.38),
+    HIGH("High", 0.60),
     ADAPTIVE("Original", 0.80),
     STUDIO("Master", 1.00)
 }
@@ -64,7 +66,7 @@ data class RecordingSettings(
     val orientation: OrientationOption = OrientationOption.AUTO,
     val audioSource: AudioSourceOption = AudioSourceOption.INTERNAL,
     val fpsOption: FpsOption = FpsOption.AUTO,
-    val codecPreference: CodecPreference = CodecPreference.HEVC_H265,
+    val codecPreference: CodecPreference = CodecPreference.AUTO,
     val bitrateQuality: BitrateQuality = BitrateQuality.ADAPTIVE,
     val countdown: CountdownOption = CountdownOption.THREE_SEC,
     val autoMinimizeOnStart: Boolean = true
@@ -124,6 +126,7 @@ sealed interface RecordingState {
         val activeWidth: Int,
         val activeHeight: Int,
         val activeFps: Int,
+        val measuredFps: Int = 0,
         val activeCodecLabel: String,
         val activeAudioLabel: String
     ) : RecordingState
@@ -140,5 +143,6 @@ data class RecordedVideo(
     val dateAddedSec: Long,
     val width: Int,
     val height: Int,
+    val fps: Int = 0,
     val mimeType: String
 )

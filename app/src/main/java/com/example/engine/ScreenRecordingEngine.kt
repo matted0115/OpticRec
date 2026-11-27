@@ -85,6 +85,7 @@ class ScreenRecordingEngine(
     private val resumeOffsetPending = AtomicBoolean(false)
     private val bytesWritten = AtomicLong(0L)
     private val audioLevelBits = AtomicInteger(0)
+    private val measuredFps = AtomicInteger(0)
 
     // Exact frame-continuous video timeline & pause compensation
     private val videoBasePtsUs = AtomicLong(-1L)
@@ -153,6 +154,8 @@ class ScreenRecordingEngine(
 
     fun getAudioLevel(): Float = Float.fromBits(audioLevelBits.get())
 
+    fun getMeasuredFps(): Int = measuredFps.get()
+
     @Throws(Exception::class)
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return
@@ -204,6 +207,10 @@ class ScreenRecordingEngine(
                 usingGlPacer = false
             }.getOrElse {
                 codecSurface
+            }
+
+            if (vdTargetSurface !== codecSurface) {
+                hintSurfaceFrameRate(vdTargetSurface, actualFps)
             }
 
             virtualDisplay = mediaProjection.createVirtualDisplay(
@@ -654,6 +661,7 @@ class ScreenRecordingEngine(
 
             if (includeRealtimeClock) {
                 setInteger(MediaFormat.KEY_OPERATING_RATE, operatingFps)
+                setInteger(MediaFormat.KEY_CAPTURE_RATE, formatFps)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
 
@@ -902,6 +910,8 @@ class ScreenRecordingEngine(
         val formatWaitStartMs = System.currentTimeMillis()
         val nominalFrameUs = (1_000_000L / actualFps.coerceAtLeast(30))
         var stopDeadlineMs = 0L
+        var fpsWindowStartNs = 0L
+        var fpsWindowFrames = 0
 
         var nextTimeoutUs = VIDEO_DEQUEUE_TIMEOUT_US
 
@@ -1001,6 +1011,23 @@ class ScreenRecordingEngine(
                                             bytesWritten.addAndGet(bufferInfo.size.toLong())
                                             videoFramesWritten++
                                         }
+                                    }
+                                }
+
+                                val nowNs = System.nanoTime()
+                                if (fpsWindowStartNs == 0L) {
+                                    fpsWindowStartNs = nowNs
+                                    fpsWindowFrames = 1
+                                } else {
+                                    fpsWindowFrames++
+                                    val elapsedNs = nowNs - fpsWindowStartNs
+                                    if (elapsedNs >= 1_000_000_000L) {
+                                        val liveFps = ((fpsWindowFrames * 1_000_000_000.0) / elapsedNs.toDouble())
+                                            .roundToInt()
+                                            .coerceIn(1, 240)
+                                        measuredFps.set(liveFps)
+                                        fpsWindowStartNs = nowNs
+                                        fpsWindowFrames = 0
                                     }
                                 }
                             }

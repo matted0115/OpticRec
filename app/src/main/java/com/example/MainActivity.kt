@@ -70,8 +70,8 @@ import com.example.ui.LibraryScreen
 import com.example.ui.MainViewModel
 import com.example.ui.VideoPlayerDialog
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
-import com.example.ui.theme.OpticCyanContainer
+import com.example.ui.theme.OpticalWhite
+import com.example.ui.theme.OpticalWhiteContainer
 import com.example.ui.theme.OpticRecTheme
 import com.example.ui.theme.OutlineSubtle
 
@@ -291,9 +291,9 @@ private fun OpticRecApp(
                                 },
                                 label = { Text(stringResource(R.string.nav_capture)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = OpticCyan,
-                                    selectedTextColor = OpticCyan,
-                                    indicatorColor = OpticCyanContainer,
+                                    selectedIconColor = OpticalWhite,
+                                    selectedTextColor = OpticalWhite,
+                                    indicatorColor = OpticalWhiteContainer,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
@@ -317,9 +317,9 @@ private fun OpticRecApp(
                                 },
                                 label = { Text(stringResource(R.string.nav_library)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = OpticCyan,
-                                    selectedTextColor = OpticCyan,
-                                    indicatorColor = OpticCyanContainer,
+                                    selectedIconColor = OpticalWhite,
+                                    selectedTextColor = OpticalWhite,
+                                    indicatorColor = OpticalWhiteContainer,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
@@ -355,9 +355,9 @@ private fun OpticRecApp(
                             },
                             label = { Text(stringResource(R.string.nav_capture)) },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = OpticCyan,
-                                selectedTextColor = OpticCyan,
-                                indicatorColor = OpticCyanContainer
+                                selectedIconColor = OpticalWhite,
+                                selectedTextColor = OpticalWhite,
+                                indicatorColor = OpticalWhiteContainer
                             ),
                             modifier = Modifier.testTag("nav_rail_capture")
                         )
@@ -379,9 +379,9 @@ private fun OpticRecApp(
                             },
                             label = { Text(stringResource(R.string.nav_library)) },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = OpticCyan,
-                                selectedTextColor = OpticCyan,
-                                indicatorColor = OpticCyanContainer
+                                selectedIconColor = OpticalWhite,
+                                selectedTextColor = OpticalWhite,
+                                indicatorColor = OpticalWhiteContainer
                             ),
                             modifier = Modifier.testTag("nav_rail_library")
                         )

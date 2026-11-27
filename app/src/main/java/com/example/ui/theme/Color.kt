@@ -2,34 +2,34 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Pure AMOLED Pitch-Black Studio Palette (Optimized for One UI 7 OLED Panels)
+// Pure AMOLED Pitch-Black Pro-Camera Palette
 val AmoledBlack = Color(0xFF000000)
-val SurfacePitch = Color(0xFF060709)
-val SurfaceCard = Color(0xFF0B0D12)
-val SurfaceElevated = Color(0xFF12161E)
-val SurfaceBright = Color(0xFF1B202C)
+val SurfacePitch = Color(0xFF06070A)
+val SurfaceCard = Color(0xFF0C0E13)
+val SurfaceElevated = Color(0xFF141820)
+val SurfaceBright = Color(0xFF1E232E)
 
-val OutlineHairline = Color(0xFF1D222E)
-val OutlineSubtle = Color(0xFF131720)
-val OutlineHighlight = Color(0xFF2B3242)
+val OutlineSubtle = Color(0xFF161A24)
+val OutlineHairline = Color(0xFF222836)
+val OutlineHighlight = Color(0xFF333B4E)
 
 val TextPrimary = Color(0xFFF8FAFC)
-val TextSecondary = Color(0xFF8E9BB0)
-val TextMuted = Color(0xFF5A657A)
+val TextSecondary = Color(0xFF94A0B4)
+val TextMuted = Color(0xFF606B80)
+
+// Monochrome Optical Accent (High-contrast pro-camera controls)
+val OpticalWhite = Color(0xFFF8FAFC)
+val OpticalWhiteContainer = Color(0xFF1B202A)
+val OnOpticalWhite = Color(0xFF000000)
 
 // Precision Semantic Accents
-val RecordCrimson = Color(0xFFFF2D55)
-val RecordCrimsonLight = Color(0xFFFF5C7C)
-val RecordCrimsonContainer = Color(0xFF2C0811)
+val RecordCrimson = Color(0xFFFF2D46)
+val RecordCrimsonLight = Color(0xFFFF5C73)
+val RecordCrimsonContainer = Color(0xFF2A0910)
 val OnRecordCrimson = Color(0xFFFFFFFF)
 
-val OpticCyan = Color(0xFF38BDF8)
-val OpticCyanBright = Color(0xFF7DD3FC)
-val OpticCyanContainer = Color(0xFF092233)
-val OnOpticCyan = Color(0xFF00141F)
+val StudioEmerald = Color(0xFF10B981)
+val StudioEmeraldContainer = Color(0xFF06251C)
 
-val StudioEmerald = Color(0xFF2DD4BF)
-val StudioEmeraldContainer = Color(0xFF072622)
-
-val StudioAmber = Color(0xFFFBBF24)
-val StudioAmberContainer = Color(0xFF2C1E05)
+val StudioAmber = Color(0xFFF59E0B)
+val StudioAmberContainer = Color(0xFF281B05)

@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +38,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
@@ -87,8 +87,7 @@ import com.example.model.RecordingState
 import com.example.model.ResolutionOption
 import com.example.model.ResolvedEncoderConfig
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
-import com.example.ui.theme.OpticCyanContainer
+import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.OutlineHighlight
 import com.example.ui.theme.OutlineSubtle
@@ -102,6 +101,7 @@ import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
 @Composable
@@ -131,7 +131,21 @@ fun CaptureScreen(
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
 
     val cardBorderBrush = remember {
-        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.7f), OutlineHairline))
+        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.72f), OutlineHairline))
+    }
+
+    val isQhdOrHigher = min(hardwareProfile.nativeWidth, hardwareProfile.nativeHeight) > 1080
+    val resolutionOptions = remember(isQhdOrHigher) {
+        if (isQhdOrHigher) {
+            listOf(ResolutionOption.NATIVE_FULL, ResolutionOption.FHD_1080, ResolutionOption.HD_720)
+        } else {
+            listOf(ResolutionOption.NATIVE_FULL, ResolutionOption.HD_720, ResolutionOption.SD_540)
+        }
+    }
+    val effectiveSelectedRes = if (!isQhdOrHigher && settings.resolution == ResolutionOption.FHD_1080) {
+        ResolutionOption.NATIVE_FULL
+    } else {
+        settings.resolution
     }
 
     Box(
@@ -146,22 +160,22 @@ fun CaptureScreen(
                 .widthIn(max = 600.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(top = 10.dp, bottom = 24.dp),
+                .padding(top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Ultra-Clean Studio Top Bar
+            // Spacious, Zero-Collision Pro-Camera Top Bar
             StudioHeaderBar(
                 resolvedConfig = resolvedConfig,
                 onOpenHardwareSheet = onOpenHardwareSheet,
                 onOpenSettingsSheet = { showSettingsSheet = true }
             )
 
-            // Compact Battery Protection Pill (auto-hides once Unrestricted)
+            // Compact Battery Protection Banner (auto-hides once Unrestricted)
             AnimatedVisibility(visible = !hardwareProfile.isBatteryUnrestricted && !isLocked) {
                 BatteryProtectionBanner(onClick = onOpenBatterySettings)
             }
 
-            // Pure AMOLED Open Hero Shutter Stage (no boxy wrapper — floats on true #000000)
+            // Open AMOLED Pro-Camera Shutter Stage
             AmoledShutterStage(
                 recordingState = recordingState,
                 hardwareProfile = hardwareProfile,
@@ -171,10 +185,11 @@ fun CaptureScreen(
                 onStopClick = onStopCaptureClick,
                 onPauseClick = onPauseClick,
                 onResumeClick = onResumeClick,
-                onCancelCountdownClick = onCancelCountdownClick
+                onCancelCountdownClick = onCancelCountdownClick,
+                onOpenHardwareSheet = onOpenHardwareSheet
             )
 
-            // Single Essential 1-Tap Control Deck (FPS · Internal Audio · Full Resolution)
+            // Straightforward 3-Row Control Deck (FPS · Audio · Resolution)
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = SurfaceCard,
@@ -191,7 +206,7 @@ fun CaptureScreen(
                         icon = Icons.Rounded.Speed,
                         title = stringResource(R.string.label_frame_rate),
                         badge = if (settings.fpsOption == FpsOption.AUTO) {
-                            "${resolvedConfig.fps} FPS · ${hardwareProfile.currentRefreshRateHz} Hz"
+                            "${resolvedConfig.fps} FPS · ${hardwareProfile.currentRefreshRateHz} Hz screen"
                         } else {
                             "${resolvedConfig.fps} FPS locked"
                         }
@@ -231,10 +246,16 @@ fun CaptureScreen(
                         badge = "${resolvedConfig.width}×${resolvedConfig.height} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)}"
                     )
                     SegmentedPillRow(
-                        options = ResolutionOption.entries,
-                        selected = settings.resolution,
+                        options = resolutionOptions,
+                        selected = effectiveSelectedRes,
                         enabled = !isLocked,
-                        labelProvider = { it.shortLabel },
+                        labelProvider = { opt ->
+                            if (opt == ResolutionOption.NATIVE_FULL && resolvedConfig.isDownscaledByHardwareLimit) {
+                                "Max HW"
+                            } else {
+                                opt.shortLabel
+                            }
+                        },
                         tagPrefix = "res_option",
                         onSelect = onSelectResolution
                     )
@@ -276,49 +297,65 @@ private fun StudioHeaderBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(RecordCrimson)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(RecordCrimson)
+                )
+                Spacer(modifier = Modifier.width(9.dp))
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else StudioAmber)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
                 onClick = onOpenHardwareSheet,
-                shape = RoundedCornerShape(50),
+                shape = CircleShape,
                 color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHighlight),
+                border = BorderStroke(1.dp, OutlineHairline),
                 modifier = Modifier
-                    .heightIn(min = 42.dp)
+                    .size(48.dp)
                     .testTag("hardware_badge_button")
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else OpticCyan)
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Text(
-                        text = "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Memory,
+                        contentDescription = stringResource(R.string.hw_sheet_title),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -327,7 +364,7 @@ private fun StudioHeaderBar(
                 onClick = onOpenSettingsSheet,
                 shape = CircleShape,
                 color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHighlight),
+                border = BorderStroke(1.dp, OutlineHairline),
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("toggle_advanced_options")
@@ -350,7 +387,7 @@ private fun BatteryProtectionBanner(onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = StudioAmberContainer.copy(alpha = 0.5f),
+        color = StudioAmberContainer.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -403,7 +440,8 @@ private fun AmoledShutterStage(
     onStopClick: () -> Unit,
     onPauseClick: () -> Unit,
     onResumeClick: () -> Unit,
-    onCancelCountdownClick: () -> Unit
+    onCancelCountdownClick: () -> Unit,
+    onOpenHardwareSheet: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val isRecording = recordingState is RecordingState.Recording
@@ -426,7 +464,7 @@ private fun AmoledShutterStage(
         targetValue = when {
             isRecording && !isPaused -> RecordCrimson
             isPaused -> StudioAmber
-            else -> OpticCyan
+            else -> OpticalWhite
         },
         label = "glow_color"
     )
@@ -450,7 +488,7 @@ private fun AmoledShutterStage(
         targetValue = when {
             isPaused -> StudioAmber
             isRecording -> RecordCrimson
-            else -> Color(0xFFE2E8F0)
+            else -> OpticalWhite
         },
         label = "ring_border"
     )
@@ -459,19 +497,19 @@ private fun AmoledShutterStage(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
-                val radius = size.minDimension * 0.72f
-                val alpha = if (isRecording && !isPaused) pulseAlpha else 0.08f
+                val radius = size.minDimension * 0.68f
+                val alpha = if (isRecording && !isPaused) pulseAlpha else 0.055f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(glowColor.copy(alpha = alpha), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.54f),
+                        center = Offset(size.width * 0.5f, size.height * 0.56f),
                         radius = radius
                     ),
-                    center = Offset(size.width * 0.5f, size.height * 0.54f),
+                    center = Offset(size.width * 0.5f, size.height * 0.56f),
                     radius = radius
                 )
             }
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         val statusText = when {
@@ -484,18 +522,26 @@ private fun AmoledShutterStage(
         val statusBg = when {
             isPaused -> StudioAmberContainer
             isRecording -> RecordCrimsonContainer
-            else -> OpticCyanContainer
+            else -> SurfaceCard
         }
         val statusFg = when {
             isPaused -> StudioAmber
             isRecording -> RecordCrimson
-            else -> OpticCyan
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val statusDotColor = when {
+            isPaused -> StudioAmber
+            isRecording -> RecordCrimson
+            else -> StudioEmerald
         }
 
         Surface(
             shape = RoundedCornerShape(50),
             color = statusBg,
-            border = BorderStroke(1.dp, statusFg.copy(alpha = 0.28f))
+            border = BorderStroke(
+                1.dp,
+                if (isRecording || isPaused) statusFg.copy(alpha = 0.35f) else OutlineHairline
+            )
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -505,7 +551,7 @@ private fun AmoledShutterStage(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(statusFg)
+                        .background(statusDotColor)
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 Text(
@@ -516,10 +562,15 @@ private fun AmoledShutterStage(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         when (recordingState) {
             is RecordingState.Recording -> {
+                val shownFps = if (recordingState.measuredFps > 0) {
+                    recordingState.measuredFps
+                } else {
+                    recordingState.activeFps
+                }
                 Text(
                     text = Formatters.formatLiveTimecode(recordingState.elapsedMs),
                     style = MaterialTheme.typography.displayLarge,
@@ -527,7 +578,7 @@ private fun AmoledShutterStage(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "${recordingState.activeWidth}×${recordingState.activeHeight} · ${recordingState.activeFps} FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
+                    text = "${recordingState.activeWidth}×${recordingState.activeHeight} · $shownFps FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -545,7 +596,7 @@ private fun AmoledShutterStage(
                 Text(
                     text = recordingState.secondsRemaining.toString(),
                     style = MaterialTheme.typography.displayLarge,
-                    color = OpticCyan
+                    color = OpticalWhite
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -559,7 +610,7 @@ private fun AmoledShutterStage(
                     modifier = Modifier
                         .padding(vertical = 8.dp)
                         .size(34.dp),
-                    color = OpticCyan,
+                    color = OpticalWhite,
                     strokeWidth = 3.dp
                 )
                 Text(
@@ -574,33 +625,47 @@ private fun AmoledShutterStage(
                         resolvedConfig.height == hardwareProfile.nativeHeight) ||
                     (resolvedConfig.width == hardwareProfile.nativeHeight &&
                         resolvedConfig.height == hardwareProfile.nativeWidth)
+
+                // Always display the phone's TRUE physical screen resolution clearly as the headline
                 Text(
-                    text = "${resolvedConfig.width} × ${resolvedConfig.height}",
+                    text = "${hardwareProfile.nativeWidth} × ${hardwareProfile.nativeHeight}",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${resolvedConfig.fps} FPS CFR · ${settings.bitrateQuality.label} · ${settings.audioSource.shortLabel} · ${resolvedConfig.codecDisplayLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (settings.resolution == ResolutionOption.NATIVE_FULL && !isExactNative) {
-                    Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(5.dp))
+                if (isExactNative) {
                     Text(
-                        text = "Display ${hardwareProfile.nativeWidth}×${hardwareProfile.nativeHeight} · HW Encoder Max",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioAmber,
+                        text = "1:1 Native · ${resolvedConfig.fps} FPS · ${settings.bitrateQuality.label} · ${resolvedConfig.codecDisplayLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                } else {
+                    Surface(
+                        onClick = onOpenHardwareSheet,
+                        shape = RoundedCornerShape(50),
+                        color = SurfaceCard,
+                        border = BorderStroke(1.dp, OutlineHairline)
+                    ) {
+                        Text(
+                            text = if (resolvedConfig.isDownscaledByHardwareLimit) {
+                                "Capture ${resolvedConfig.width}×${resolvedConfig.height} (Chip Max) · ${resolvedConfig.fps} FPS"
+                            } else {
+                                "Capture ${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -639,15 +704,15 @@ private fun AmoledShutterStage(
             }
             Box(
                 modifier = Modifier
-                    .size(122.dp)
+                    .size(124.dp)
                     .drawBehind {
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val outerR = size.minDimension / 2f - 1.dp.toPx()
                         val innerTickR = outerR - 5.dp.toPx()
                         val tickColor = if (isRecording) {
-                            RecordCrimson.copy(alpha = 0.50f)
+                            RecordCrimson.copy(alpha = 0.55f)
                         } else {
-                            OutlineHighlight.copy(alpha = 0.90f)
+                            OutlineHighlight.copy(alpha = 0.85f)
                         }
                         for (i in 0 until 36) {
                             val angleRad = (i * 10.0) * (PI / 180.0)
@@ -732,7 +797,7 @@ private fun AmoledShutterStage(
         Text(
             text = when {
                 isCountdown -> "Tap to cancel"
-                isFinalizing -> "Finalizing original-quality MP4…"
+                isFinalizing -> "Finalizing MP4…"
                 isRecording -> "Tap square to stop & save"
                 else -> "Tap to record"
             },

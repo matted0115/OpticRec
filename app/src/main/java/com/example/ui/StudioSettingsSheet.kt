@@ -48,7 +48,8 @@ import com.example.model.OrientationOption
 import com.example.model.RecordingSettings
 import com.example.model.ResolvedEncoderConfig
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
+import com.example.ui.theme.OnOpticalWhite
+import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
@@ -115,7 +116,7 @@ fun StudioSettingsSheet(
                     ControlSectionHeader(
                         icon = Icons.Rounded.Memory,
                         title = stringResource(R.string.label_encoder),
-                        badge = resolvedConfig.codecName.ifBlank { resolvedConfig.codecDisplayLabel }
+                        badge = "${resolvedConfig.codecDisplayLabel} (${resolvedConfig.codecName.substringAfterLast('.').ifBlank { "active" }})"
                     )
                     SegmentedPillRow(
                         options = CodecPreference.entries,
@@ -205,8 +206,8 @@ fun StudioSettingsSheet(
                             enabled = !isLocked,
                             modifier = Modifier.testTag("auto_minimize_switch"),
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = AmoledBlack,
-                                checkedTrackColor = OpticCyan,
+                                checkedThumbColor = OnOpticalWhite,
+                                checkedTrackColor = OpticalWhite,
                                 uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 uncheckedTrackColor = SurfaceElevated
                             )
@@ -280,7 +281,7 @@ fun StudioSettingsSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Storage,
                                 contentDescription = null,
-                                tint = OpticCyan,
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))

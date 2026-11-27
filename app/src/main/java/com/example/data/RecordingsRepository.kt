@@ -17,6 +17,8 @@ import com.example.model.RecordedVideo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 class RecordingsRepository(private val context: Context) {
 
@@ -24,7 +26,15 @@ class RecordingsRepository(private val context: Context) {
         const val ALBUM_FOLDER = "OpticRec"
     }
 
+    private data class VideoMeta(
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+        val fps: Int
+    )
+
     private val thumbnailCache = object : LruCache<String, Bitmap>(24) {}
+    private val metaCache = ConcurrentHashMap<String, VideoMeta>()
 
     suspend fun loadRecordings(): List<RecordedVideo> = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -78,18 +88,18 @@ class RecordingsRepository(private val context: Context) {
                     val size = cursor.getLong(sizeCol)
                     if (size <= 0L) continue
 
-                    var durationMs = cursor.getLong(durCol)
-                    var width = cursor.getInt(widthCol)
-                    var height = cursor.getInt(heightCol)
-
-                    if (durationMs <= 0L || width <= 0 || height <= 0) {
-                        val meta = extractMetaFromUri(uri)
-                        if (durationMs <= 0L) durationMs = meta.first
-                        if (width <= 0 || height <= 0) {
-                            width = meta.second
-                            height = meta.third
-                        }
+                    val cacheKey = "$id:$size"
+                    val cachedMeta = metaCache[cacheKey] ?: extractMetaFromUri(uri).also {
+                        metaCache[cacheKey] = it
                     }
+
+                    val cursorDuration = cursor.getLong(durCol)
+                    val cursorWidth = cursor.getInt(widthCol)
+                    val cursorHeight = cursor.getInt(heightCol)
+
+                    val durationMs = if (cursorDuration > 0L) cursorDuration else cachedMeta.durationMs
+                    val width = if (cachedMeta.width > 0) cachedMeta.width else cursorWidth
+                    val height = if (cachedMeta.height > 0) cachedMeta.height else cursorHeight
 
                     recordings += RecordedVideo(
                         id = id,
@@ -100,6 +110,7 @@ class RecordingsRepository(private val context: Context) {
                         dateAddedSec = cursor.getLong(dateCol),
                         width = width,
                         height = height,
+                        fps = cachedMeta.fps,
                         mimeType = cursor.getString(mimeCol) ?: "video/mp4"
                     )
                 }
@@ -121,47 +132,51 @@ class RecordingsRepository(private val context: Context) {
                     "${context.packageName}.fileprovider",
                     file
                 )
-                val meta = extractMeta(file.absolutePath)
+                val cacheKey = "${file.absolutePath}:${file.length()}"
+                val meta = metaCache[cacheKey] ?: extractMeta(file.absolutePath).also {
+                    metaCache[cacheKey] = it
+                }
                 RecordedVideo(
                     id = file.hashCode().toLong() + idx,
                     uri = uri,
                     displayName = file.name,
-                    durationMs = meta.first,
+                    durationMs = meta.durationMs,
                     sizeBytes = file.length(),
                     dateAddedSec = file.lastModified() / 1000L,
-                    width = meta.second,
-                    height = meta.third,
+                    width = meta.width,
+                    height = meta.height,
+                    fps = meta.fps,
                     mimeType = "video/mp4"
                 )
             }
             ?: emptyList()
     }
 
-    private fun extractMetaFromUri(uri: Uri): Triple<Long, Int, Int> {
+    private fun extractMetaFromUri(uri: Uri): VideoMeta {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
             readRetrieverMeta(retriever)
         } catch (_: Exception) {
-            Triple(0L, 0, 0)
+            VideoMeta(0L, 0, 0, 0)
         } finally {
             runCatching { retriever.release() }
         }
     }
 
-    private fun extractMeta(path: String): Triple<Long, Int, Int> {
+    private fun extractMeta(path: String): VideoMeta {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(path)
             readRetrieverMeta(retriever)
         } catch (_: Exception) {
-            Triple(0L, 0, 0)
+            VideoMeta(0L, 0, 0, 0)
         } finally {
             runCatching { retriever.release() }
         }
     }
 
-    private fun readRetrieverMeta(retriever: MediaMetadataRetriever): Triple<Long, Int, Int> {
+    private fun readRetrieverMeta(retriever: MediaMetadataRetriever): VideoMeta {
         val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             ?.toLongOrNull() ?: 0L
         val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
@@ -171,7 +186,26 @@ class RecordingsRepository(private val context: Context) {
         val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
             ?.toIntOrNull() ?: 0
         val (w, h) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
-        return Triple(dur, w, h)
+
+        val measuredFps = computeTrueFps(retriever, dur)
+        return VideoMeta(durationMs = dur, width = w, height = h, fps = measuredFps)
+    }
+
+    private fun computeTrueFps(retriever: MediaMetadataRetriever, durationMs: Long): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && durationMs >= 300L) {
+            val frameCount = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT
+            )?.toLongOrNull()
+            if (frameCount != null && frameCount > 0L) {
+                val avgFps = (frameCount * 1000.0 / durationMs.toDouble()).roundToInt()
+                if (avgFps in 1..240) return avgFps
+            }
+        }
+        val captureRate = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+        )?.toDoubleOrNull()?.roundToInt()
+        if (captureRate != null && captureRate in 1..240) return captureRate
+        return 0
     }
 
     suspend fun loadThumbnail(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
@@ -200,6 +234,7 @@ class RecordingsRepository(private val context: Context) {
 
     suspend fun deleteRecording(video: RecordedVideo): Boolean = withContext(Dispatchers.IO) {
         thumbnailCache.remove(video.uri.toString())
+        metaCache.remove("${video.id}:${video.sizeBytes}")
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 context.contentResolver.delete(video.uri, null, null) > 0

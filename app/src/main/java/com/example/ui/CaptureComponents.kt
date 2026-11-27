@@ -42,16 +42,20 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.AudioSourceOption
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
-import com.example.ui.theme.OpticCyanContainer
+import com.example.ui.theme.OnOpticalWhite
+import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.RecordCrimson
 import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioEmerald
+import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SurfacePitch
 
 @Composable
 internal fun LiveAudioLevelMeter(
@@ -60,12 +64,12 @@ internal fun LiveAudioLevelMeter(
 ) {
     val smoothLevel by animateFloatAsState(
         targetValue = if (isPaused) 0f else level.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 100),
+        animationSpec = tween(durationMillis = 90),
         label = "audio_level"
     )
     Canvas(
         modifier = Modifier
-            .width(164.dp)
+            .width(168.dp)
             .height(10.dp)
     ) {
         val barCount = 18
@@ -78,7 +82,7 @@ internal fun LiveAudioLevelMeter(
                 !isLit -> OutlineHairline
                 i >= 15 -> RecordCrimson
                 i >= 11 -> StudioAmber
-                else -> OpticCyan
+                else -> StudioEmerald
             }
             drawRoundRect(
                 color = barColor,
@@ -105,8 +109,8 @@ internal fun ControlSectionHeader(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = OpticCyan,
-                modifier = Modifier.size(18.dp)
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                modifier = Modifier.size(17.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -138,7 +142,7 @@ internal fun <T> SegmentedPillRow(
     val haptic = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = AmoledBlack,
+        color = SurfacePitch,
         border = BorderStroke(1.dp, OutlineSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -151,11 +155,11 @@ internal fun <T> SegmentedPillRow(
             options.forEachIndexed { index, item ->
                 val isSelected = item == selected
                 val bgColor by animateColorAsState(
-                    targetValue = if (isSelected) OpticCyan else Color.Transparent,
+                    targetValue = if (isSelected) OpticalWhite else Color.Transparent,
                     label = "seg_bg"
                 )
                 val textColor by animateColorAsState(
-                    targetValue = if (isSelected) AmoledBlack else MaterialTheme.colorScheme.onSurfaceVariant,
+                    targetValue = if (isSelected) OnOpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "seg_fg"
                 )
                 Box(
@@ -179,11 +183,13 @@ internal fun <T> SegmentedPillRow(
                 ) {
                     Text(
                         text = labelProvider(item),
-                        style = if (options.size >= 4) {
+                        style = (if (options.size >= 4) {
                             MaterialTheme.typography.labelMedium
                         } else {
                             MaterialTheme.typography.labelLarge
-                        },
+                        }).copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
                         color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -217,15 +223,15 @@ internal fun AudioSourceGrid(
             val isSelected = option == selected
             val canClick = enabled && supported
             val containerColor by animateColorAsState(
-                targetValue = if (isSelected) OpticCyanContainer else AmoledBlack,
+                targetValue = if (isSelected) SurfaceElevated else SurfacePitch,
                 label = "audio_bg"
             )
             val borderColor by animateColorAsState(
-                targetValue = if (isSelected) OpticCyan else OutlineSubtle,
+                targetValue = if (isSelected) OpticalWhite else OutlineSubtle,
                 label = "audio_border"
             )
             val contentColor by animateColorAsState(
-                targetValue = if (isSelected) OpticCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                targetValue = if (isSelected) OpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
                 label = "audio_fg"
             )
 
@@ -239,7 +245,7 @@ internal fun AudioSourceGrid(
                 enabled = canClick,
                 shape = RoundedCornerShape(16.dp),
                 color = containerColor,
-                border = BorderStroke(1.dp, borderColor),
+                border = BorderStroke(if (isSelected) 1.25.dp else 1.dp, borderColor),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 64.dp)
@@ -259,7 +265,9 @@ internal fun AudioSourceGrid(
                     Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = option.shortLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
                         color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

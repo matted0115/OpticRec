@@ -8,10 +8,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
 private val OpticRecAmoledColorScheme = darkColorScheme(
-    primary = OpticCyan,
-    onPrimary = OnOpticCyan,
-    primaryContainer = OpticCyanContainer,
-    onPrimaryContainer = OpticCyanBright,
+    primary = OpticalWhite,
+    onPrimary = OnOpticalWhite,
+    primaryContainer = OpticalWhiteContainer,
+    onPrimaryContainer = TextPrimary,
     secondary = RecordCrimson,
     onSecondary = OnRecordCrimson,
     secondaryContainer = RecordCrimsonContainer,

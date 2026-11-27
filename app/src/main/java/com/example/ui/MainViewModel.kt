@@ -86,6 +86,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var countdownJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            settingsRepo.migrateLegacyDefaultsIfNeeded()
+        }
         refreshRecordings()
         viewModelScope.launch {
             RecordingSessionController.events.collect { event ->

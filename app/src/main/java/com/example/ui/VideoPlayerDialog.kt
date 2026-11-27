@@ -57,7 +57,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.model.RecordedVideo
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
+import com.example.ui.theme.OnOpticalWhite
+import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.SurfaceCard
 import kotlinx.coroutines.delay
@@ -162,8 +163,9 @@ fun VideoPlayerDialog(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val fpsSuffix = if (video.fps > 0) " · ${video.fps} FPS" else ""
                     Text(
-                        text = "${video.width}×${video.height} · ${Formatters.formatFileSize(video.sizeBytes)}",
+                        text = "${video.width}×${video.height}$fpsSuffix · ${Formatters.formatFileSize(video.sizeBytes)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -185,7 +187,7 @@ fun VideoPlayerDialog(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                         contentDescription = stringResource(R.string.action_open_external),
-                        tint = OpticCyan
+                        tint = OpticalWhite
                     )
                 }
             }
@@ -255,8 +257,8 @@ fun VideoPlayerDialog(
                         },
                         valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
                         colors = SliderDefaults.colors(
-                            thumbColor = OpticCyan,
-                            activeTrackColor = OpticCyan,
+                            thumbColor = OpticalWhite,
+                            activeTrackColor = OpticalWhite,
                             inactiveTrackColor = OutlineHairline
                         )
                     )
@@ -300,7 +302,7 @@ fun VideoPlayerDialog(
                         Surface(
                             onClick = { togglePlayback() },
                             shape = CircleShape,
-                            color = OpticCyan,
+                            color = OpticalWhite,
                             modifier = Modifier
                                 .size(54.dp)
                                 .testTag("player_play_pause_button")
@@ -313,7 +315,7 @@ fun VideoPlayerDialog(
                                     } else {
                                         stringResource(R.string.action_play)
                                     },
-                                    tint = AmoledBlack,
+                                    tint = OnOpticalWhite,
                                     modifier = Modifier.size(28.dp)
                                 )
                             }

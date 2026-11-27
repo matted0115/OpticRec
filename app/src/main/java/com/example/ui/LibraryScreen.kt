@@ -64,9 +64,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.RecordedVideo
 import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticCyan
+import com.example.ui.theme.OnOpticalWhite
+import com.example.ui.theme.OpticalWhite
 import com.example.ui.theme.OutlineHairline
 import com.example.ui.theme.RecordCrimson
+import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
 
@@ -124,15 +126,23 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
+                Surface(
                     onClick = onRefresh,
-                    modifier = Modifier.testTag("library_refresh_button")
+                    shape = CircleShape,
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, OutlineHairline),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("library_refresh_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh recordings",
-                        tint = OpticCyan
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh recordings",
+                            tint = OpticalWhite,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -237,7 +247,7 @@ fun LibraryScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.action_save),
-                        color = OpticCyan
+                        color = OpticalWhite
                     )
                 }
             },
@@ -307,8 +317,8 @@ private fun EmptyLibraryView(
             onClick = onCaptureClick,
             shape = RoundedCornerShape(50),
             colors = ButtonDefaults.buttonColors(
-                containerColor = OpticCyan,
-                contentColor = AmoledBlack
+                containerColor = OpticalWhite,
+                contentColor = OnOpticalWhite
             ),
             modifier = Modifier
                 .heightIn(min = 50.dp)
@@ -317,6 +327,7 @@ private fun EmptyLibraryView(
             Icon(
                 imageVector = Icons.Rounded.FiberManualRecord,
                 contentDescription = null,
+                tint = RecordCrimson,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -382,14 +393,14 @@ private fun RecordingItemCard(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))
                             )
                         )
                 )
 
                 Surface(
                     shape = CircleShape,
-                    color = AmoledBlack.copy(alpha = 0.78f),
+                    color = AmoledBlack.copy(alpha = 0.80f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                     modifier = Modifier.size(54.dp)
                 ) {
@@ -405,7 +416,7 @@ private fun RecordingItemCard(
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = AmoledBlack.copy(alpha = 0.85f),
+                    color = AmoledBlack.copy(alpha = 0.86f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(12.dp)
@@ -419,17 +430,23 @@ private fun RecordingItemCard(
                 }
 
                 if (video.width > 0 && video.height > 0) {
+                    val specBadge = if (video.fps > 0) {
+                        "${video.width}×${video.height} · ${video.fps} FPS"
+                    } else {
+                        "${video.width}×${video.height}"
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = AmoledBlack.copy(alpha = 0.85f),
+                        color = AmoledBlack.copy(alpha = 0.86f),
+                        border = BorderStroke(1.dp, OutlineHairline),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(12.dp)
                     ) {
                         Text(
-                            text = "${video.width}×${video.height}",
+                            text = specBadge,
                             style = MaterialTheme.typography.labelSmall,
-                            color = OpticCyan,
+                            color = if (video.fps >= 55) StudioEmerald else OpticalWhite,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
