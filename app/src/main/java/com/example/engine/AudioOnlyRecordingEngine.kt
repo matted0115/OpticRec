@@ -18,7 +18,6 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -29,7 +28,6 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.data.RecordingsRepository
 import com.example.model.AudioSourceOption
-import java.io.File
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,7 +88,6 @@ class AudioOnlyRecordingEngine(
 
     private var outputUri: Uri? = null
     private var outputPfd: ParcelFileDescriptor? = null
-    private var legacyOutputFile: File? = null
 
     private var audioCaptureThread: Thread? = null
     private var micSidecarThread: Thread? = null
@@ -213,7 +210,7 @@ class AudioOnlyRecordingEngine(
 
         val recordedDurationMs = if (lastAudioPtsUs > 0L) (lastAudioPtsUs / 1000L) else 0L
         val uri = outputUri
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null) {
+        if (uri != null) {
             if (savedSuccessfully && !deleteIncomplete) {
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
@@ -226,9 +223,6 @@ class AudioOnlyRecordingEngine(
                 runCatching { context.contentResolver.delete(uri, null, null) }
                 outputUri = null
             }
-        } else if (deleteIncomplete || !savedSuccessfully) {
-            runCatching { legacyOutputFile?.delete() }
-            outputUri = null
         }
 
         return if (savedSuccessfully && !deleteIncomplete) outputUri else null
@@ -239,39 +233,28 @@ class AudioOnlyRecordingEngine(
         val baseTitle = "OpticRec_Audio_$timestamp"
         val fileName = "$baseTitle.m4a"
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Audio.Media.TITLE, baseTitle)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
-                put(
-                    MediaStore.Audio.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_MUSIC}/${RecordingsRepository.ALBUM_FOLDER}"
-                )
-                put(MediaStore.Audio.Media.IS_MUSIC, 1)
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
-            }
-            val uri = context.contentResolver.insert(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                values
-            ) ?: throw IllegalStateException("Unable to create MediaStore audio entry")
-
-            val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-                ?: throw IllegalStateException("Unable to open audio file descriptor")
-
-            outputUri = uri
-            outputPfd = pfd
-            mediaMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        } else {
-            val dir = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
-                RecordingsRepository.ALBUM_FOLDER
-            ).apply { mkdirs() }
-            val file = File(dir, fileName)
-            legacyOutputFile = file
-            outputUri = Uri.fromFile(file)
-            mediaMuxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Audio.Media.TITLE, baseTitle)
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+            put(
+                MediaStore.Audio.Media.RELATIVE_PATH,
+                "${Environment.DIRECTORY_MUSIC}/${RecordingsRepository.ALBUM_FOLDER}"
+            )
+            put(MediaStore.Audio.Media.IS_MUSIC, 1)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
+        val uri = context.contentResolver.insert(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            values
+        ) ?: throw IllegalStateException("Unable to create MediaStore audio entry")
+
+        val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+            ?: throw IllegalStateException("Unable to open audio file descriptor")
+
+        outputUri = uri
+        outputPfd = pfd
+        mediaMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     }
 
     @SuppressLint("MissingPermission")
@@ -299,10 +282,7 @@ class AudioOnlyRecordingEngine(
         var micOpened = false
 
         val projection = mediaProjection
-        if (audioSource.capturesInternal &&
-            projection != null &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        ) {
+        if (audioSource.capturesInternal && projection != null) {
             runCatching {
                 val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -432,7 +412,12 @@ class AudioOnlyRecordingEngine(
 
         while (isRunning.get()) {
             val read = mic.read(localBuf, 0, AUDIO_CHUNK_BYTES)
-            if (read > 0 && !isPaused.get()) {
+            if (read < 0) break
+            if (read == 0) {
+                runCatching { Thread.sleep(5) }
+                continue
+            }
+            if (!isPaused.get()) {
                 writeMicRing(localBuf, read)
             }
         }
@@ -480,25 +465,36 @@ class AudioOnlyRecordingEngine(
 
         val primaryBuf = ByteArray(AUDIO_CHUNK_BYTES)
         val micMixBuf = ByteArray(AUDIO_CHUNK_BYTES)
+        val mixedBuf = ByteArray(AUDIO_CHUNK_BYTES)
         var totalSamplesFed = 0L
 
         while (isRunning.get()) {
             val bytesRead = primaryRecord.read(primaryBuf, 0, AUDIO_CHUNK_BYTES)
-            if (bytesRead <= 0) continue
+            if (bytesRead < 0) break
+            if (bytesRead == 0) {
+                runCatching { Thread.sleep(5) }
+                continue
+            }
 
             if (isPaused.get()) {
                 audioLevelBits.set(0f.toRawBits())
                 continue
             }
 
+            val sourceArray: ByteArray
             if (mixWithMic) {
                 val micRead = readMicRing(micMixBuf, bytesRead)
                 if (micRead > 0) {
-                    mixPcm16InPlace(primaryBuf, micMixBuf, min(bytesRead, micRead))
+                    mixPcm16WithHeadroom(primaryBuf, bytesRead, micMixBuf, micRead, mixedBuf, bytesRead)
+                    sourceArray = mixedBuf
+                } else {
+                    sourceArray = primaryBuf
                 }
+            } else {
+                sourceArray = primaryBuf
             }
 
-            audioLevelBits.set(computeRmsLevel(primaryBuf, bytesRead).toRawBits())
+            audioLevelBits.set(computeRmsLevel(sourceArray, bytesRead).toRawBits())
 
             val inputIndex = runCatching { codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US) }.getOrDefault(-1)
             if (inputIndex >= 0) {
@@ -506,7 +502,7 @@ class AudioOnlyRecordingEngine(
                 if (inputBuffer != null) {
                     inputBuffer.clear()
                     val toPut = min(bytesRead, inputBuffer.remaining())
-                    inputBuffer.put(primaryBuf, 0, toPut)
+                    inputBuffer.put(sourceArray, 0, toPut)
 
                     val ptsUs = (totalSamplesFed * 1_000_000L) / SAMPLE_RATE
                     val framesInChunk = toPut / (CHANNEL_COUNT * 2)
@@ -596,14 +592,28 @@ class AudioOnlyRecordingEngine(
         }
     }
 
-    private fun mixPcm16InPlace(primary: ByteArray, secondary: ByteArray, length: Int) {
+    private fun mixPcm16WithHeadroom(
+        a: ByteArray,
+        aLen: Int,
+        b: ByteArray,
+        bLen: Int,
+        out: ByteArray,
+        length: Int
+    ) {
         var i = 0
-        while (i + 1 < length) {
-            val s1 = ((primary[i + 1].toInt() shl 8) or (primary[i].toInt() and 0xFF)).toShort().toInt()
-            val s2 = ((secondary[i + 1].toInt() shl 8) or (secondary[i].toInt() and 0xFF)).toShort().toInt()
-            val mixed = ((s1 * 0.78f) + (s2 * 0.78f)).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            primary[i] = (mixed and 0xFF).toByte()
-            primary[i + 1] = ((mixed shr 8) and 0xFF).toByte()
+        val evenLen = length and 0x7FFFFFFE
+        while (i < evenLen) {
+            val sampleA = if (i + 1 < aLen) {
+                ((a[i + 1].toInt() shl 8) or (a[i].toInt() and 0xFF)).toShort().toInt()
+            } else 0
+            val sampleB = if (i + 1 < bLen) {
+                ((b[i + 1].toInt() shl 8) or (b[i].toInt() and 0xFF)).toShort().toInt()
+            } else 0
+
+            val mixed = (((sampleA * 85) + (sampleB * 85)) / 100)
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i] = (mixed and 0xFF).toByte()
+            out[i + 1] = ((mixed shr 8) and 0xFF).toByte()
             i += 2
         }
     }

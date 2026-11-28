@@ -145,7 +145,7 @@ object HardwareEncoderDetector {
             isArm64V8a = isArm64,
             deviceModel = model,
             androidVersionLabel = androidLabel,
-            supportsInternalAudio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+            supportsInternalAudio = true,
             supportsHevcHw = bestHevc?.isHardware == true,
             supportsAvcHw = bestAvc?.isHardware == true,
             bestHevcCodecName = bestHevc?.info?.name,
@@ -800,12 +800,7 @@ object HardwareEncoderDetector {
                 if (!supportsSurface) continue
 
                 val isHw = isHardwareCodec(info)
-                val isVendor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    info.isVendor
-                } else {
-                    !info.name.startsWith("OMX.google.", ignoreCase = true) &&
-                        !info.name.startsWith("c2.android.", ignoreCase = true)
-                }
+                val isVendor = info.isVendor
 
                 val maxW = videoCaps.supportedWidths.upper
                 val maxH = videoCaps.supportedHeights.upper
@@ -841,11 +836,7 @@ object HardwareEncoderDetector {
         if (lower.startsWith("omx.google.") || lower.startsWith("c2.android.") || lower.contains(".sw.")) {
             return false
         }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            info.isHardwareAccelerated && !info.isSoftwareOnly
-        } else {
-            true
-        }
+        return info.isHardwareAccelerated && !info.isSoftwareOnly
     }
 
     private fun isSizeAndRateSupportedOrientationAgnostic(
@@ -1119,14 +1110,12 @@ object HardwareEncoderDetector {
             }
         }.getOrDefault(context.resources.displayMetrics.densityDpi)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val maxBounds = runCatching {
-                val wm = context.getSystemService(WindowManager::class.java)
-                wm?.maximumWindowMetrics?.bounds
-            }.getOrNull()
-            if (maxBounds != null && maxBounds.width() > 0 && maxBounds.height() > 0) {
-                return Triple(maxBounds.width(), maxBounds.height(), densityDpi)
-            }
+        val maxBounds = runCatching {
+            val wm = context.getSystemService(WindowManager::class.java)
+            wm?.maximumWindowMetrics?.bounds
+        }.getOrNull()
+        if (maxBounds != null && maxBounds.width() > 0 && maxBounds.height() > 0) {
+            return Triple(maxBounds.width(), maxBounds.height(), densityDpi)
         }
 
         if (display != null) {
@@ -1142,23 +1131,14 @@ object HardwareEncoderDetector {
             }
         }
 
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        @Suppress("DEPRECATION")
-        val metrics = android.util.DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
-        return Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+        val dmFallback = context.resources.displayMetrics
+        return Triple(dmFallback.widthPixels, dmFallback.heightPixels, dmFallback.densityDpi)
     }
 
     private fun getRefreshRates(context: Context): Pair<Int, Int> {
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val display: Display? = dm?.getDisplay(Display.DEFAULT_DISPLAY)
-            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                runCatching { context.display }.getOrNull()
-            } else {
-                @Suppress("DEPRECATION")
-                (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
-            }
+            ?: runCatching { context.display }.getOrNull()
 
         val currentHz = display?.mode?.refreshRate?.roundToInt()?.coerceAtLeast(30) ?: 60
         val maxHz = display?.supportedModes

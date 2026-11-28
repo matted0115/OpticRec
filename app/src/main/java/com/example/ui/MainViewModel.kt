@@ -192,6 +192,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         data: Intent?,
         onReadyToMinimize: () -> Unit
     ) {
+        val currentState = RecordingSessionController.state.value
+        if (currentState is RecordingState.Recording || currentState is RecordingState.Finalizing) {
+            return
+        }
         val currentSettings = settings.value
         val countdownSeconds = currentSettings.countdown.seconds
 

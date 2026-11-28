@@ -7,16 +7,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
-import androidx.core.content.FileProvider
 import com.example.model.RecordedVideo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
@@ -37,12 +33,8 @@ class RecordingsRepository(private val context: Context) {
     private val metaCache = ConcurrentHashMap<String, MediaMeta>()
 
     suspend fun loadRecordings(): List<RecordedVideo> = withContext(Dispatchers.IO) {
-        val combined = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            queryMediaStoreVideos() + queryMediaStoreAudios()
-        } else {
-            queryLegacyVideos() + queryLegacyAudios()
-        }
-        combined.sortedByDescending { it.dateAddedSec }
+        (queryMediaStoreVideos() + queryMediaStoreAudios())
+            .sortedByDescending { it.dateAddedSec }
     }
 
     private fun queryMediaStoreVideos(): List<RecordedVideo> {
@@ -191,90 +183,10 @@ class RecordingsRepository(private val context: Context) {
         return recordings
     }
 
-    private fun queryLegacyVideos(): List<RecordedVideo> {
-        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), ALBUM_FOLDER)
-        if (!dir.exists()) return emptyList()
-
-        return dir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("mp4", ignoreCase = true) && it.length() > 0L }
-            ?.sortedByDescending { it.lastModified() }
-            ?.mapIndexed { idx, file ->
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    file
-                )
-                val cacheKey = "lv:${file.absolutePath}:${file.length()}"
-                val meta = metaCache[cacheKey] ?: extractMeta(file.absolutePath, isAudioOnly = false).also {
-                    metaCache[cacheKey] = it
-                }
-                RecordedVideo(
-                    id = file.hashCode().toLong() + idx,
-                    uri = uri,
-                    displayName = file.name,
-                    durationMs = meta.durationMs,
-                    sizeBytes = file.length(),
-                    dateAddedSec = file.lastModified() / 1000L,
-                    width = meta.width,
-                    height = meta.height,
-                    fps = meta.fps,
-                    mimeType = "video/mp4",
-                    isAudioOnly = false
-                )
-            }
-            ?: emptyList()
-    }
-
-    private fun queryLegacyAudios(): List<RecordedVideo> {
-        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), ALBUM_FOLDER)
-        if (!dir.exists()) return emptyList()
-
-        return dir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) && it.length() > 0L }
-            ?.sortedByDescending { it.lastModified() }
-            ?.mapIndexed { idx, file ->
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    file
-                )
-                val cacheKey = "la:${file.absolutePath}:${file.length()}"
-                val meta = metaCache[cacheKey] ?: extractMeta(file.absolutePath, isAudioOnly = true).also {
-                    metaCache[cacheKey] = it
-                }
-                RecordedVideo(
-                    id = (file.hashCode().toLong() + idx) or (1L shl 52),
-                    uri = uri,
-                    displayName = file.name,
-                    durationMs = meta.durationMs,
-                    sizeBytes = file.length(),
-                    dateAddedSec = file.lastModified() / 1000L,
-                    width = 0,
-                    height = 0,
-                    fps = 0,
-                    mimeType = "audio/mp4",
-                    isAudioOnly = true
-                )
-            }
-            ?: emptyList()
-    }
-
     private fun extractMetaFromUri(uri: Uri, isAudioOnly: Boolean): MediaMeta {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            readRetrieverMeta(retriever, isAudioOnly)
-        } catch (_: Exception) {
-            MediaMeta(0L, 0, 0, 0)
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }
-
-    private fun extractMeta(path: String, isAudioOnly: Boolean): MediaMeta {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(path)
             readRetrieverMeta(retriever, isAudioOnly)
         } catch (_: Exception) {
             MediaMeta(0L, 0, 0, 0)
@@ -302,7 +214,7 @@ class RecordingsRepository(private val context: Context) {
     }
 
     private fun computeTrueFps(retriever: MediaMetadataRetriever, durationMs: Long): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && durationMs >= 300L) {
+        if (durationMs >= 300L) {
             val frameCount = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT
             )?.toLongOrNull()
@@ -323,18 +235,8 @@ class RecordingsRepository(private val context: Context) {
         thumbnailCache.get(key)?.let { return@withContext it }
 
         val bitmap: Bitmap? = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Crisp 720x405 preview tailored for 480 DPI (xxxhdpi) One UI 7 full-width cards
-                context.contentResolver.loadThumbnail(uri, Size(720, 405), null)
-            } else {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, uri)
-                    retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } finally {
-                    runCatching { retriever.release() }
-                }
-            }
+            // Crisp 720x405 preview tailored for 480 DPI (xxxhdpi) One UI 7 full-width cards
+            context.contentResolver.loadThumbnail(uri, Size(720, 405), null)
         }.getOrNull()
 
         if (bitmap != null) {
@@ -349,13 +251,7 @@ class RecordingsRepository(private val context: Context) {
         metaCache.remove("v:$rawId:${video.sizeBytes}")
         metaCache.remove("a:$rawId:${video.sizeBytes}")
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.delete(video.uri, null, null) > 0
-            } else {
-                val dirType = if (video.isAudioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-                val dir = File(context.getExternalFilesDir(dirType), ALBUM_FOLDER)
-                File(dir, video.displayName).delete()
-            }
+            context.contentResolver.delete(video.uri, null, null) > 0
         }.getOrDefault(false)
     }
 
@@ -370,21 +266,13 @@ class RecordingsRepository(private val context: Context) {
             val finalName = "$sanitized$ext"
 
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
-                        if (video.isAudioOnly) {
-                            put(MediaStore.Audio.Media.TITLE, sanitized)
-                        }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
+                    if (video.isAudioOnly) {
+                        put(MediaStore.Audio.Media.TITLE, sanitized)
                     }
-                    context.contentResolver.update(video.uri, values, null, null) > 0
-                } else {
-                    val dirType = if (video.isAudioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-                    val dir = File(context.getExternalFilesDir(dirType), ALBUM_FOLDER)
-                    val oldFile = File(dir, video.displayName)
-                    val newFile = File(dir, finalName)
-                    oldFile.renameTo(newFile)
                 }
+                context.contentResolver.update(video.uri, values, null, null) > 0
             }.getOrDefault(false)
         }
 

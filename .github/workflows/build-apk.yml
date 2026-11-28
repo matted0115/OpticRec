@@ -49,7 +49,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="6.0.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="6.1.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -99,7 +99,7 @@ jobs:
             "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
           fi
           if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
-            "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | grep -E "package:|native-code:" || true
+            "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | grep -E "package:|sdkVersion:|targetSdkVersion:|native-code:" || true
           fi
 
       - name: Stage APK Artifact

@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -237,12 +236,7 @@ class ScreenRecordService : Service() {
 
         val needsProjection = captureMode == CaptureMode.SCREEN_VIDEO || effectiveAudio.capturesInternal
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
-        val projectionData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(EXTRA_DATA_INTENT)
-        }
+        val projectionData: Intent? = intent.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
 
         if (needsProjection && projectionData == null) {
             RecordingSessionController.updateState(RecordingState.Idle)
@@ -499,34 +493,28 @@ class ScreenRecordService : Service() {
         audioSource: AudioSourceOption,
         hasAudioPerm: Boolean
     ): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
         var type = 0
         if (needsProjection) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            audioSource.requiresAudioPermission &&
-            hasAudioPerm
-        ) {
+        if (audioSource.requiresAudioPermission && hasAudioPerm) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         return type
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notif_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notif_channel_desc)
-                setShowBadge(false)
-                setSound(null, null)
-            }
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.notif_channel_desc)
+            setShowBadge(false)
+            setSound(null, null)
         }
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(channel)
     }
 
     private fun updateNotification(isPaused: Boolean) {

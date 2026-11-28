@@ -1,10 +1,14 @@
 package com.example.ui
 
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 object Formatters {
+
+    private val dateFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MMM d · HH:mm", Locale.getDefault())
 
     fun formatLiveTimecode(elapsedMs: Long): String {
         val totalSeconds = elapsedMs / 1000L
@@ -47,7 +51,10 @@ object Formatters {
 
     fun formatDate(epochSeconds: Long): String {
         if (epochSeconds <= 0L) return ""
-        val formatter = SimpleDateFormat("MMM d · HH:mm", Locale.getDefault())
-        return formatter.format(Date(epochSeconds * 1000L))
+        return runCatching {
+            Instant.ofEpochSecond(epochSeconds)
+                .atZone(ZoneId.systemDefault())
+                .format(dateFormatter)
+        }.getOrDefault("")
     }
 }

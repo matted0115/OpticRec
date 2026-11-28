@@ -495,10 +495,10 @@ private fun StudioHeaderBar(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 val statusSubtitle = if (isAudioOnlyMode) {
-                    "M4A Audio · 48 kHz Stereo · 320 kbps"
+                    "M4A Studio · 48 kHz Stereo"
                 } else {
-                    val pipelineTag = if (resolvedConfig.isDirectZeroCopy) "Zero-Copy" else "90° HW"
-                    "${resolvedConfig.codecDisplayLabel} · ${resolvedConfig.fps} FPS · $pipelineTag"
+                    val pipelineTag = if (resolvedConfig.isDirectZeroCopy) "Zero-Copy Surface" else "90° HW Pipeline"
+                    "${resolvedConfig.codecDisplayLabel} · $pipelineTag"
                 }
                 Text(
                     text = statusSubtitle,
@@ -880,7 +880,7 @@ private fun AmoledShutterStage(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "48 kHz AAC-LC · ${settings.effectiveAudioSource.label} · Audio Only",
+                                    text = "${settings.effectiveAudioSource.label} · 320 kbps AAC-LC",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -943,7 +943,7 @@ private fun AmoledShutterStage(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel} · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)} · ${settings.audioSource.shortLabel}",
+                                    text = "${resolvedConfig.fps} FPS · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)} · ${settings.audioSource.shortLabel}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

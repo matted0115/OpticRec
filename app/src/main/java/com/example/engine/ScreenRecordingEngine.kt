@@ -20,7 +20,6 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -34,7 +33,6 @@ import androidx.core.content.ContextCompat
 import com.example.data.RecordingsRepository
 import com.example.model.AudioSourceOption
 import com.example.model.ResolvedEncoderConfig
-import java.io.File
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -120,7 +118,6 @@ class ScreenRecordingEngine(
 
     private var outputUri: Uri? = null
     private var outputPfd: ParcelFileDescriptor? = null
-    private var legacyOutputFile: File? = null
 
     private var videoDrainThread: Thread? = null
     private var audioCaptureThread: Thread? = null
@@ -343,7 +340,7 @@ class ScreenRecordingEngine(
 
         val recordedDurationMs = if (lastVideoPtsUs > 0L) (lastVideoPtsUs / 1000L) else 0L
         val uri = outputUri
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null) {
+        if (uri != null) {
             if (savedSuccessfully && !deleteIncomplete) {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.IS_PENDING, 0)
@@ -358,9 +355,6 @@ class ScreenRecordingEngine(
                 runCatching { context.contentResolver.delete(uri, null, null) }
                 outputUri = null
             }
-        } else if (deleteIncomplete || !savedSuccessfully) {
-            runCatching { legacyOutputFile?.delete() }
-            outputUri = null
         }
 
         return if (savedSuccessfully && !deleteIncomplete) outputUri else null
@@ -370,37 +364,26 @@ class ScreenRecordingEngine(
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val fileName = "OpticRec_$timestamp.mp4"
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(
-                    MediaStore.Video.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_MOVIES}/${RecordingsRepository.ALBUM_FOLDER}"
-                )
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-            val uri = context.contentResolver.insert(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                values
-            ) ?: throw IllegalStateException("Unable to create MediaStore video entry")
-
-            val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-                ?: throw IllegalStateException("Unable to open video file descriptor")
-
-            outputUri = uri
-            outputPfd = pfd
-            mediaMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        } else {
-            val dir = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
-                RecordingsRepository.ALBUM_FOLDER
-            ).apply { mkdirs() }
-            val file = File(dir, fileName)
-            legacyOutputFile = file
-            outputUri = Uri.fromFile(file)
-            mediaMuxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(
+                MediaStore.Video.Media.RELATIVE_PATH,
+                "${Environment.DIRECTORY_MOVIES}/${RecordingsRepository.ALBUM_FOLDER}"
+            )
+            put(MediaStore.Video.Media.IS_PENDING, 1)
         }
+        val uri = context.contentResolver.insert(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            values
+        ) ?: throw IllegalStateException("Unable to create MediaStore video entry")
+
+        val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+            ?: throw IllegalStateException("Unable to open video file descriptor")
+
+        outputUri = uri
+        outputPfd = pfd
+        mediaMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     }
 
     /**
@@ -660,7 +643,7 @@ class ScreenRecordingEngine(
                 }
             }
 
-            if (disableBFrames && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (disableBFrames) {
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             }
 
@@ -726,7 +709,7 @@ class ScreenRecordingEngine(
         var internalOpened = false
         var micOpened = false
 
-        if (audioSource.capturesInternal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (audioSource.capturesInternal) {
             runCatching {
                 val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -862,7 +845,12 @@ class ScreenRecordingEngine(
 
         while (isRunning.get()) {
             val read = mic.read(localBuf, 0, AUDIO_CHUNK_BYTES)
-            if (read > 0 && !isPaused.get()) {
+            if (read < 0) break
+            if (read == 0) {
+                runCatching { Thread.sleep(5) }
+                continue
+            }
+            if (!isPaused.get()) {
                 writeMicRing(localBuf, read)
             }
         }
@@ -1057,7 +1045,11 @@ class ScreenRecordingEngine(
 
         while (isRunning.get()) {
             val bytesRead = primaryRecord.read(primaryBuf, 0, AUDIO_CHUNK_BYTES)
-            if (bytesRead <= 0) continue
+            if (bytesRead < 0) break
+            if (bytesRead == 0) {
+                runCatching { Thread.sleep(5) }
+                continue
+            }
 
             if (isPaused.get()) {
                 audioLevelBits.set(0f.toRawBits())
