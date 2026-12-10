@@ -1,21 +1,8 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,21 +24,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,53 +45,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AudioQualityOption
 import com.example.model.AudioSourceOption
 import com.example.model.BitrateQuality
 import com.example.model.CaptureMode
 import com.example.model.CodecPreference
 import com.example.model.CountdownOption
 import com.example.model.FpsOption
+import com.example.model.FramePacingMode
 import com.example.model.HardwareProfile
 import com.example.model.OrientationOption
 import com.example.model.RecordingSettings
 import com.example.model.RecordingState
 import com.example.model.ResolutionOption
 import com.example.model.ResolvedEncoderConfig
-import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticalWhite
-import com.example.ui.theme.OutlineHairline
-import com.example.ui.theme.OutlineHighlight
-import com.example.ui.theme.OutlineSubtle
-import com.example.ui.theme.RecordCrimson
-import com.example.ui.theme.RecordCrimsonContainer
-import com.example.ui.theme.StudioAmber
-import com.example.ui.theme.StudioAmberContainer
-import com.example.ui.theme.StudioEmerald
-import com.example.ui.theme.StudioEmeraldContainer
-import com.example.ui.theme.SurfaceBright
-import com.example.ui.theme.SurfaceCard
-import com.example.ui.theme.SurfaceElevated
-import com.example.ui.theme.SurfacePitch
-import kotlin.math.PI
-import kotlin.math.cos
+import com.example.model.StudioPreset
+import com.example.ui.theme.OpticRecThemeTokens
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 @Composable
 fun CaptureScreen(
@@ -116,13 +76,19 @@ fun CaptureScreen(
     hardwareProfile: HardwareProfile,
     resolvedConfig: ResolvedEncoderConfig,
     recordingState: RecordingState,
+    onApplyPreset: (StudioPreset) -> Unit,
     onSelectCaptureMode: (CaptureMode) -> Unit,
     onSelectResolution: (ResolutionOption) -> Unit,
     onSelectOrientation: (OrientationOption) -> Unit,
     onSelectAudioSource: (AudioSourceOption) -> Unit,
+    onSelectAudioQuality: (AudioQualityOption) -> Unit,
+    onChangeInternalGain: (Float) -> Unit,
+    onChangeMicGain: (Float) -> Unit,
     onSelectFps: (FpsOption) -> Unit,
     onSelectCodec: (CodecPreference) -> Unit,
     onSelectQuality: (BitrateQuality) -> Unit,
+    onSelectFramePacing: (FramePacingMode) -> Unit,
+    onToggleGpuSharpness: (Boolean) -> Unit,
     onSelectCountdown: (CountdownOption) -> Unit,
     onToggleAutoMinimize: (Boolean) -> Unit,
     onStartCaptureClick: () -> Unit,
@@ -134,12 +100,17 @@ fun CaptureScreen(
     onOpenBatterySettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = OpticRecThemeTokens.palette
     val isLocked = recordingState !is RecordingState.Idle && recordingState !is RecordingState.Error
     val isAudioOnlyMode = settings.captureMode == CaptureMode.AUDIO_ONLY
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
 
-    val cardBorderBrush = remember {
-        Brush.verticalGradient(listOf(OutlineHighlight.copy(alpha = 0.78f), OutlineHairline))
+    val cardBorderBrush = remember(palette) {
+        Brush.verticalGradient(listOf(palette.outlineHighlight.copy(alpha = 0.78f), palette.outlineHairline))
+    }
+
+    val activePreset = remember(settings) {
+        StudioPreset.entries.firstOrNull { settings == settings.withPreset(it) }
     }
 
     val panelHz = max(hardwareProfile.currentRefreshRateHz, hardwareProfile.maxRefreshRateHz)
@@ -150,11 +121,7 @@ fun CaptureScreen(
             else -> listOf(FpsOption.AUTO, FpsOption.FPS_60)
         }
     }
-    val effectiveSelectedFps = if (settings.fpsOption in fpsOptions) {
-        settings.fpsOption
-    } else {
-        FpsOption.AUTO
-    }
+    val effectiveSelectedFps = if (settings.fpsOption in fpsOptions) settings.fpsOption else FpsOption.AUTO
 
     val shortEdge = min(hardwareProfile.nativeWidth, hardwareProfile.nativeHeight)
     val resolutionOptions = remember(shortEdge) {
@@ -164,16 +131,12 @@ fun CaptureScreen(
             else -> listOf(ResolutionOption.NATIVE_FULL, ResolutionOption.SD_540)
         }
     }
-    val effectiveSelectedRes = if (settings.resolution in resolutionOptions) {
-        settings.resolution
-    } else {
-        ResolutionOption.NATIVE_FULL
-    }
+    val effectiveSelectedRes = if (settings.resolution in resolutionOptions) settings.resolution else ResolutionOption.NATIVE_FULL
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(AmoledBlack),
+            .background(palette.amoledBlack),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -185,15 +148,23 @@ fun CaptureScreen(
                 .padding(top = 8.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Minimal, High-Craft Pro-Camera Top Bar
             StudioHeaderBar(
                 isAudioOnlyMode = isAudioOnlyMode,
+                settings = settings,
                 resolvedConfig = resolvedConfig,
                 onOpenHardwareSheet = onOpenHardwareSheet,
                 onOpenSettingsSheet = { showSettingsSheet = true }
             )
 
-            // Straightforward 1-Tap Screen / Audio-Only Mode Switcher
+            // 1-Tap Pro Studio Presets
+            StudioPresetStrip(
+                enabled = !isLocked,
+                activePreset = activePreset,
+                onSelectPreset = onApplyPreset,
+                modifier = Modifier.alpha(if (isLocked) 0.45f else 1f)
+            )
+
+            // 1-Tap Screen / Audio-Only Mode Switcher
             CaptureModeSwitcher(
                 selected = settings.captureMode,
                 enabled = !isLocked,
@@ -201,12 +172,10 @@ fun CaptureScreen(
                 modifier = Modifier.alpha(if (isLocked) 0.45f else 1f)
             )
 
-            // Compact Battery Protection Banner (auto-hides once Unrestricted)
             AnimatedVisibility(visible = !hardwareProfile.isBatteryUnrestricted && !isLocked) {
                 BatteryProtectionBanner(onClick = onOpenBatterySettings)
             }
 
-            // Open AMOLED Pro-Camera Shutter Stage (0% idle GPU animation overhead)
             AmoledShutterStage(
                 recordingState = recordingState,
                 hardwareProfile = hardwareProfile,
@@ -220,10 +189,10 @@ fun CaptureScreen(
                 onOpenHardwareSheet = onOpenHardwareSheet
             )
 
-            // Adaptive Control Deck — shows ONLY controls relevant to Screen or Audio-Only mode
+            // Adaptive Studio Control Deck
             Surface(
                 shape = RoundedCornerShape(26.dp),
-                color = SurfaceCard,
+                color = palette.surfaceCard,
                 border = BorderStroke(1.dp, cardBorderBrush),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -235,6 +204,7 @@ fun CaptureScreen(
                 ) {
                     if (isAudioOnlyMode) {
                         val effectiveAudio = settings.effectiveAudioSource
+                        val effectiveQuality = settings.effectiveAudioQuality
                         ControlSectionHeader(
                             icon = Icons.Rounded.GraphicEq,
                             title = stringResource(R.string.label_audio_source),
@@ -248,7 +218,23 @@ fun CaptureScreen(
                             onSelect = onSelectAudioSource
                         )
 
-                        HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = palette.outlineSubtle)
+
+                        ControlSectionHeader(
+                            icon = Icons.Rounded.HighQuality,
+                            title = stringResource(R.string.label_audio_format),
+                            badge = effectiveQuality.label
+                        )
+                        SegmentedPillRow(
+                            options = AudioQualityOption.entries,
+                            selected = effectiveQuality,
+                            enabled = !isLocked,
+                            labelProvider = { it.shortLabel },
+                            tagPrefix = "audio_quality_option",
+                            onSelect = onSelectAudioQuality
+                        )
+
+                        HorizontalDivider(color = palette.outlineSubtle)
 
                         ControlSectionHeader(
                             icon = Icons.Rounded.Timer,
@@ -264,52 +250,13 @@ fun CaptureScreen(
                             onSelect = onSelectCountdown
                         )
 
-                        // Studio Audio Format Summary Strip
-                        Surface(
-                            onClick = { showSettingsSheet = true },
+                        EngineFooterStrip(
+                            isHardwareActive = true,
+                            summaryText = "Gain Mixer · Int ${(settings.internalGain * 100).toInt()}% / Mic ${(settings.micGain * 100).toInt()}% · Music/OpticRec",
                             enabled = !isLocked,
-                            shape = RoundedCornerShape(16.dp),
-                            color = SurfacePitch,
-                            border = BorderStroke(1.dp, OutlineSubtle),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("audio_summary_row")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(StudioEmerald)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "M4A AAC-LC · 320 kbps · Music/OpticRec",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = stringResource(R.string.label_advanced_options),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                            tag = "audio_summary_row",
+                            onClick = { showSettingsSheet = true }
+                        )
                     } else {
                         ControlSectionHeader(
                             icon = Icons.Rounded.Speed,
@@ -335,7 +282,7 @@ fun CaptureScreen(
                             onSelect = onSelectFps
                         )
 
-                        HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = palette.outlineSubtle)
 
                         ControlSectionHeader(
                             icon = Icons.Rounded.GraphicEq,
@@ -343,7 +290,7 @@ fun CaptureScreen(
                             badge = if (settings.audioSource == AudioSourceOption.MUTE) {
                                 "Silent"
                             } else {
-                                "${settings.audioSource.shortLabel} · 320k Stereo"
+                                "${settings.audioSource.shortLabel} · ${settings.effectiveAudioQuality.shortLabel} Stereo"
                             }
                         )
                         AudioSourceGrid(
@@ -354,7 +301,7 @@ fun CaptureScreen(
                             onSelect = onSelectAudioSource
                         )
 
-                        HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = palette.outlineSubtle)
 
                         ControlSectionHeader(
                             icon = Icons.Rounded.AspectRatio,
@@ -376,52 +323,14 @@ fun CaptureScreen(
                             onSelect = onSelectResolution
                         )
 
-                        // Compact 1-tap Encoding & Studio Settings Footer Strip
-                        Surface(
-                            onClick = { showSettingsSheet = true },
+                        val gpuTag = if (settings.gpuSharpnessBoost) " · Sharp" else ""
+                        EngineFooterStrip(
+                            isHardwareActive = resolvedConfig.isHardwareAccelerated,
+                            summaryText = "${resolvedConfig.codecDisplayLabel} · ${settings.framePacingMode.shortLabel}$gpuTag · ${settings.bitrateQuality.label} · ${settings.countdown.label}",
                             enabled = !isLocked,
-                            shape = RoundedCornerShape(16.dp),
-                            color = SurfacePitch,
-                            border = BorderStroke(1.dp, OutlineSubtle),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("encoding_summary_row")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else StudioAmber)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "${resolvedConfig.codecDisplayLabel} · ${settings.bitrateQuality.label} · ${settings.countdown.label} timer",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = stringResource(R.string.label_advanced_options),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                            tag = "encoding_summary_row",
+                            onClick = { showSettingsSheet = true }
+                        )
                     }
                 }
             }
@@ -436,6 +345,11 @@ fun CaptureScreen(
             isLocked = isLocked,
             onSelectCodec = onSelectCodec,
             onSelectQuality = onSelectQuality,
+            onSelectFramePacing = onSelectFramePacing,
+            onToggleGpuSharpness = onToggleGpuSharpness,
+            onSelectAudioQuality = onSelectAudioQuality,
+            onChangeInternalGain = onChangeInternalGain,
+            onChangeMicGain = onChangeMicGain,
             onSelectOrientation = onSelectOrientation,
             onSelectCountdown = onSelectCountdown,
             onToggleAutoMinimize = onToggleAutoMinimize,
@@ -449,12 +363,70 @@ fun CaptureScreen(
 }
 
 @Composable
+private fun EngineFooterStrip(
+    isHardwareActive: Boolean,
+    summaryText: String,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val palette = OpticRecThemeTokens.palette
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surfacePitch,
+        border = BorderStroke(1.dp, palette.outlineSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isHardwareActive) palette.studioEmerald else palette.studioAmber)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.label_advanced_options),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun StudioHeaderBar(
     isAudioOnlyMode: Boolean,
+    settings: RecordingSettings,
     resolvedConfig: ResolvedEncoderConfig,
     onOpenHardwareSheet: () -> Unit,
     onOpenSettingsSheet: () -> Unit
 ) {
+    val palette = OpticRecThemeTokens.palette
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -472,7 +444,7 @@ private fun StudioHeaderBar(
                     modifier = Modifier
                         .size(9.dp)
                         .clip(CircleShape)
-                        .background(RecordCrimson)
+                        .background(palette.recordCrimson)
                 )
                 Spacer(modifier = Modifier.width(9.dp))
                 Text(
@@ -490,14 +462,19 @@ private fun StudioHeaderBar(
                         .size(6.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isAudioOnlyMode || resolvedConfig.isHardwareAccelerated) StudioEmerald else StudioAmber
+                            if (isAudioOnlyMode || resolvedConfig.isHardwareAccelerated) palette.studioEmerald else palette.studioAmber
                         )
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 val statusSubtitle = if (isAudioOnlyMode) {
-                    "M4A Studio · 48 kHz Stereo"
+                    "${settings.effectiveAudioQuality.label} · 48 kHz Stereo"
                 } else {
-                    val pipelineTag = if (resolvedConfig.isDirectZeroCopy) "Zero-Copy Surface" else "90° HW Pipeline"
+                    val pipelineTag = when {
+                        settings.framePacingMode == FramePacingMode.CFR_SYNC_LOCK -> "GLES 3.0 CFR"
+                        settings.gpuSharpnessBoost -> "GLES 3.0 Sharp"
+                        !resolvedConfig.isDirectZeroCopy -> "90° HW Pipeline"
+                        else -> "Zero-Copy Surface"
+                    }
                     "${resolvedConfig.codecDisplayLabel} · $pipelineTag"
                 }
                 Text(
@@ -517,8 +494,8 @@ private fun StudioHeaderBar(
             Surface(
                 onClick = onOpenHardwareSheet,
                 shape = CircleShape,
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHairline),
+                color = palette.surfaceCard,
+                border = BorderStroke(1.dp, palette.outlineHairline),
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("hardware_badge_button")
@@ -536,8 +513,8 @@ private fun StudioHeaderBar(
             Surface(
                 onClick = onOpenSettingsSheet,
                 shape = CircleShape,
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHairline),
+                color = palette.surfaceCard,
+                border = BorderStroke(1.dp, palette.outlineHairline),
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("toggle_advanced_options")
@@ -557,11 +534,12 @@ private fun StudioHeaderBar(
 
 @Composable
 private fun BatteryProtectionBanner(onClick: () -> Unit) {
+    val palette = OpticRecThemeTokens.palette
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = StudioAmberContainer.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.35f)),
+        color = palette.studioAmberContainer.copy(alpha = 0.58f),
+        border = BorderStroke(1.dp, palette.studioAmber.copy(alpha = 0.38f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("battery_protection_banner")
@@ -575,7 +553,7 @@ private fun BatteryProtectionBanner(onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.Rounded.BatteryChargingFull,
                 contentDescription = null,
-                tint = StudioAmber,
+                tint = palette.studioAmber,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -596,515 +574,8 @@ private fun BatteryProtectionBanner(onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = "Open battery settings",
-                tint = StudioAmber,
+                tint = palette.studioAmber,
                 modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-}
-
-/**
- * Only composed while actively recording so idle screens consume 0% GPU animation frames.
- */
-@Composable
-private fun ActiveRecordingAura(modifier: Modifier = Modifier) {
-    val pulseTransition = rememberInfiniteTransition(label = "rec_pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.32f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1050, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
-    Box(
-        modifier = modifier.drawBehind {
-            val radius = size.minDimension * 0.68f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(RecordCrimson.copy(alpha = pulseAlpha), Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.57f),
-                    radius = radius
-                ),
-                center = Offset(size.width * 0.5f, size.height * 0.57f),
-                radius = radius
-            )
-        }
-    )
-}
-
-@Composable
-private fun AmoledShutterStage(
-    recordingState: RecordingState,
-    hardwareProfile: HardwareProfile,
-    resolvedConfig: ResolvedEncoderConfig,
-    settings: RecordingSettings,
-    onStartClick: () -> Unit,
-    onStopClick: () -> Unit,
-    onPauseClick: () -> Unit,
-    onResumeClick: () -> Unit,
-    onCancelCountdownClick: () -> Unit,
-    onOpenHardwareSheet: () -> Unit
-) {
-    val haptic = LocalHapticFeedback.current
-    val isRecording = recordingState is RecordingState.Recording
-    val isPaused = (recordingState as? RecordingState.Recording)?.isPaused == true
-    val isCountdown = recordingState is RecordingState.Countdown
-    val isFinalizing = recordingState is RecordingState.Finalizing
-    val isAudioMode = (recordingState as? RecordingState.Recording)?.isAudioOnly
-        ?: (settings.captureMode == CaptureMode.AUDIO_ONLY)
-
-    val innerSize by animateDpAsState(
-        targetValue = if (isRecording) 30.dp else 60.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "shutter_inner_size"
-    )
-
-    val innerCorner by animateDpAsState(
-        targetValue = if (isRecording) 9.dp else 30.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "shutter_inner_corner"
-    )
-
-    val ringBorderColor by animateColorAsState(
-        targetValue = when {
-            isPaused -> StudioAmber
-            isRecording -> RecordCrimson
-            else -> OpticalWhite
-        },
-        label = "ring_border"
-    )
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        if (isRecording && !isPaused) {
-            ActiveRecordingAura(modifier = Modifier.matchParentSize())
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    if (!isRecording || isPaused) {
-                        val radius = size.minDimension * 0.66f
-                        val tint = if (isPaused) StudioAmber else OpticalWhite
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(tint.copy(alpha = 0.055f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.57f),
-                                radius = radius
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.57f),
-                            radius = radius
-                        )
-                    }
-                }
-                .padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            val statusText = when {
-                isCountdown -> stringResource(R.string.status_countdown)
-                isFinalizing -> stringResource(
-                    if (isAudioMode) R.string.status_finalizing_audio else R.string.status_finalizing
-                )
-                isPaused -> stringResource(R.string.status_paused)
-                isRecording -> stringResource(R.string.status_recording)
-                else -> stringResource(R.string.status_ready)
-            }
-            val statusBg = when {
-                isPaused -> StudioAmberContainer
-                isRecording -> RecordCrimsonContainer
-                else -> SurfaceCard
-            }
-            val statusFg = when {
-                isPaused -> StudioAmber
-                isRecording -> RecordCrimson
-                else -> MaterialTheme.colorScheme.onSurface
-            }
-            val statusDotColor = when {
-                isPaused -> StudioAmber
-                isRecording -> RecordCrimson
-                else -> StudioEmerald
-            }
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = statusBg,
-                border = BorderStroke(
-                    1.dp,
-                    if (isRecording || isPaused) statusFg.copy(alpha = 0.35f) else OutlineHairline
-                )
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor)
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusFg
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            when (recordingState) {
-                is RecordingState.Recording -> {
-                    Text(
-                        text = Formatters.formatLiveTimecode(recordingState.elapsedMs),
-                        style = MaterialTheme.typography.displayLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val liveTelemetry = if (recordingState.isAudioOnly) {
-                        "${recordingState.activeCodecLabel} · ${recordingState.activeAudioLabel} · ${Formatters.formatFileSize(recordingState.estimatedBytes)}"
-                    } else {
-                        val shownFps = if (recordingState.measuredFps > 0) {
-                            recordingState.measuredFps
-                        } else {
-                            recordingState.activeFps
-                        }
-                        "${recordingState.activeWidth}×${recordingState.activeHeight} · $shownFps FPS · ${Formatters.formatFileSize(recordingState.estimatedBytes)}"
-                    }
-                    val telemetryColor = when {
-                        recordingState.isAudioOnly -> StudioEmerald
-                        (if (recordingState.measuredFps > 0) recordingState.measuredFps else recordingState.activeFps) >= 55 -> StudioEmerald
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = SurfaceCard,
-                        border = BorderStroke(1.dp, OutlineHairline)
-                    ) {
-                        Text(
-                            text = liveTelemetry,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = telemetryColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                    if (recordingState.isAudioOnly || recordingState.activeAudioLabel != AudioSourceOption.MUTE.shortLabel) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LiveAudioLevelMeter(
-                            level = recordingState.audioLevel,
-                            isPaused = recordingState.isPaused
-                        )
-                    }
-                }
-                is RecordingState.Countdown -> {
-                    Text(
-                        text = recordingState.secondsRemaining.toString(),
-                        style = MaterialTheme.typography.displayLarge,
-                        color = OpticalWhite
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (isAudioMode) {
-                            "M4A Audio · ${settings.effectiveAudioSource.shortLabel} · 320 kbps Stereo"
-                        } else {
-                            "${resolvedConfig.width}×${resolvedConfig.height} · ${resolvedConfig.fps} FPS · ${resolvedConfig.codecDisplayLabel}"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                is RecordingState.Finalizing -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .padding(vertical = 8.dp)
-                            .size(34.dp),
-                        color = OpticalWhite,
-                        strokeWidth = 3.dp
-                    )
-                    Text(
-                        text = if (isAudioMode) "Saving to Music/OpticRec…" else "Saving to Movies/OpticRec…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                else -> {
-                    if (isAudioMode) {
-                        // Clean, focused Audio-Only Hero Readout
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "M4A Stereo",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = StudioEmeraldContainer,
-                                border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.4f))
-                            ) {
-                                Text(
-                                    text = "320 kbps",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StudioEmerald,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(7.dp))
-
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = SurfaceCard,
-                            border = BorderStroke(1.dp, OutlineHairline)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(StudioEmerald)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "${settings.effectiveAudioSource.label} · 320 kbps AAC-LC",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    } else {
-                        val isExactNative =
-                            (resolvedConfig.width == hardwareProfile.nativeWidth &&
-                                resolvedConfig.height == hardwareProfile.nativeHeight) ||
-                            (resolvedConfig.width == hardwareProfile.nativeHeight &&
-                                resolvedConfig.height == hardwareProfile.nativeWidth)
-                        val displayHz = max(hardwareProfile.currentRefreshRateHz, hardwareProfile.maxRefreshRateHz)
-
-                        // True per-device capture resolution + 1:1 / Hz badge
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "${resolvedConfig.width} × ${resolvedConfig.height}",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isExactNative) StudioEmeraldContainer else SurfaceElevated,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isExactNative) StudioEmerald.copy(alpha = 0.4f) else OutlineHairline
-                                )
-                            ) {
-                                Text(
-                                    text = if (isExactNative) "1:1 · ${displayHz}Hz" else "${displayHz}Hz",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isExactNative) StudioEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(7.dp))
-
-                        Surface(
-                            onClick = onOpenHardwareSheet,
-                            shape = RoundedCornerShape(50),
-                            color = SurfaceCard,
-                            border = BorderStroke(1.dp, OutlineHairline)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (resolvedConfig.isHardwareAccelerated) StudioEmerald else StudioAmber)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "${resolvedConfig.fps} FPS · ${Formatters.formatBitrateMbps(resolvedConfig.bitrateBps)} · ${settings.audioSource.shortLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        if (resolvedConfig.isDownscaledByHardwareLimit) {
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text(
-                                text = "Screen ${hardwareProfile.nativeWidth}×${hardwareProfile.nativeHeight} · HW Encoder Ceiling",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StudioAmber.copy(alpha = 0.9f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                AnimatedVisibility(visible = isRecording) {
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (isPaused) onResumeClick() else onPauseClick()
-                        },
-                        shape = CircleShape,
-                        color = SurfaceElevated,
-                        border = BorderStroke(1.dp, OutlineHighlight),
-                        modifier = Modifier
-                            .size(54.dp)
-                            .testTag("pause_resume_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                contentDescription = stringResource(
-                                    if (isPaused) R.string.action_resume else R.string.action_pause
-                                ),
-                                tint = if (isPaused) StudioAmber else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                    }
-                }
-
-                val shutterDesc = when {
-                    isCountdown -> stringResource(R.string.action_cancel_countdown)
-                    isRecording -> stringResource(R.string.action_stop_recording)
-                    else -> stringResource(R.string.action_start_recording)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(112.dp)
-                        .drawBehind {
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val outerR = size.minDimension / 2f - 1.dp.toPx()
-                            val innerTickR = outerR - 4.5.dp.toPx()
-                            val tickColor = if (isRecording) {
-                                RecordCrimson.copy(alpha = 0.62f)
-                            } else {
-                                OutlineHighlight.copy(alpha = 0.85f)
-                            }
-                            for (i in 0 until 48) {
-                                val angleRad = (i * 7.5) * (PI / 180.0)
-                                val major = i % 4 == 0
-                                val startR = if (major) innerTickR - 2.dp.toPx() else innerTickR
-                                drawLine(
-                                    color = tickColor,
-                                    start = Offset(
-                                        x = center.x + (startR * cos(angleRad)).toFloat(),
-                                        y = center.y + (startR * sin(angleRad)).toFloat()
-                                    ),
-                                    end = Offset(
-                                        x = center.x + (outerR * cos(angleRad)).toFloat(),
-                                        y = center.y + (outerR * sin(angleRad)).toFloat()
-                                    ),
-                                    strokeWidth = if (major) 1.5.dp.toPx() else 1.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(86.dp)
-                            .clip(CircleShape)
-                            .background(AmoledBlack)
-                            .border(width = 3.dp, color = ringBorderColor, shape = CircleShape)
-                            .padding(6.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                enabled = !isFinalizing,
-                                role = Role.Button,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = RecordCrimson),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    when {
-                                        isCountdown -> onCancelCountdownClick()
-                                        isRecording -> onStopClick()
-                                        else -> onStartClick()
-                                    }
-                                }
-                            )
-                            .semantics { contentDescription = shutterDesc }
-                            .testTag("primary_record_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isCountdown) {
-                            Box(
-                                modifier = Modifier
-                                    .size(60.dp)
-                                    .clip(CircleShape)
-                                    .background(SurfaceBright),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(innerSize)
-                                    .clip(RoundedCornerShape(innerCorner))
-                                    .background(RecordCrimson)
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = isRecording) {
-                    Spacer(modifier = Modifier.size(54.dp))
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = when {
-                    isCountdown -> "Tap to cancel"
-                    isFinalizing -> if (isAudioMode) "Finalizing M4A…" else "Finalizing MP4…"
-                    isRecording -> "Tap square to stop & save"
-                    isAudioMode -> "Tap to record internal audio"
-                    else -> "Tap to record"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +19,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
@@ -50,16 +55,91 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AudioSourceOption
 import com.example.model.CaptureMode
-import com.example.ui.theme.OnOpticalWhite
-import com.example.ui.theme.OpticalWhite
-import com.example.ui.theme.OutlineHairline
-import com.example.ui.theme.OutlineSubtle
-import com.example.ui.theme.RecordCrimson
-import com.example.ui.theme.StudioAmber
-import com.example.ui.theme.StudioEmerald
-import com.example.ui.theme.SurfaceCard
-import com.example.ui.theme.SurfaceElevated
-import com.example.ui.theme.SurfacePitch
+import com.example.model.StudioPreset
+import com.example.ui.theme.OpticRecThemeTokens
+
+@Composable
+internal fun StudioPresetStrip(
+    enabled: Boolean,
+    activePreset: StudioPreset?,
+    onSelectPreset: (StudioPreset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = OpticRecThemeTokens.palette
+    val haptic = LocalHapticFeedback.current
+    val presets = listOf(
+        StudioPreset.PRO_120 to Icons.Rounded.Speed,
+        StudioPreset.CINEMA_MASTER to Icons.Rounded.Movie,
+        StudioPreset.CREATOR_MIX to Icons.Rounded.RecordVoiceOver,
+        StudioPreset.LOSSLESS_AUDIO to Icons.Rounded.AutoAwesome
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        presets.forEach { (preset, icon) ->
+            val isActive = preset == activePreset
+            val bg by animateColorAsState(
+                targetValue = if (isActive) palette.opticalCyanContainer else palette.surfaceCard,
+                label = "preset_bg"
+            )
+            val border by animateColorAsState(
+                targetValue = if (isActive) palette.opticalCyan.copy(alpha = 0.7f) else palette.outlineHairline,
+                label = "preset_border"
+            )
+            val accent by animateColorAsState(
+                targetValue = if (isActive) palette.opticalCyan else MaterialTheme.colorScheme.onSurface,
+                label = "preset_fg"
+            )
+
+            Surface(
+                onClick = {
+                    if (enabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectPreset(preset)
+                    }
+                },
+                enabled = enabled,
+                shape = RoundedCornerShape(16.dp),
+                color = bg,
+                border = BorderStroke(if (isActive) 1.2.dp else 1.dp, border),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("studio_preset_${preset.id}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Column {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accent,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = preset.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun CaptureModeSwitcher(
@@ -68,6 +148,7 @@ internal fun CaptureModeSwitcher(
     onSelect: (CaptureMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = OpticRecThemeTokens.palette
     val haptic = LocalHapticFeedback.current
     val items = listOf(
         Triple(CaptureMode.SCREEN_VIDEO, Icons.Rounded.Videocam, stringResource(R.string.mode_screen)),
@@ -76,8 +157,8 @@ internal fun CaptureModeSwitcher(
 
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = SurfaceCard,
-        border = BorderStroke(1.dp, OutlineHairline),
+        color = palette.surfaceCard,
+        border = BorderStroke(1.dp, palette.outlineHairline),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -89,11 +170,11 @@ internal fun CaptureModeSwitcher(
             items.forEach { (mode, icon, label) ->
                 val isSelected = mode == selected
                 val bgColor by animateColorAsState(
-                    targetValue = if (isSelected) OpticalWhite else Color.Transparent,
+                    targetValue = if (isSelected) palette.opticalWhite else Color.Transparent,
                     label = "mode_bg"
                 )
                 val fgColor by animateColorAsState(
-                    targetValue = if (isSelected) OnOpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
+                    targetValue = if (isSelected) palette.onOpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "mode_fg"
                 )
 
@@ -139,39 +220,73 @@ internal fun CaptureModeSwitcher(
     }
 }
 
+/**
+ * Dual-channel Stereo Left / Right ballistic VU meter for live audio monitoring.
+ */
 @Composable
-internal fun LiveAudioLevelMeter(
-    level: Float,
+internal fun StereoBallisticVuMeter(
+    levelLeft: Float,
+    levelRight: Float,
     isPaused: Boolean
 ) {
-    val smoothLevel by animateFloatAsState(
-        targetValue = if (isPaused) 0f else level.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 90),
-        label = "audio_level"
+    val palette = OpticRecThemeTokens.palette
+    val smoothL by animateFloatAsState(
+        targetValue = if (isPaused) 0f else levelLeft.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 80),
+        label = "vu_left"
     )
-    Canvas(
-        modifier = Modifier
-            .width(168.dp)
-            .height(10.dp)
+    val smoothR by animateFloatAsState(
+        targetValue = if (isPaused) 0f else levelRight.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 80),
+        label = "vu_right"
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        val barCount = 18
-        val gap = 3.dp.toPx()
-        val barWidth = (size.width - gap * (barCount - 1)) / barCount
-        val activeBars = (smoothLevel * barCount).toInt()
-        for (i in 0 until barCount) {
-            val isLit = i < activeBars
-            val barColor = when {
-                !isLit -> OutlineHairline
-                i >= 15 -> RecordCrimson
-                i >= 11 -> StudioAmber
-                else -> StudioEmerald
+        SingleChannelVuRow(label = "L", level = smoothL, palette = palette)
+        SingleChannelVuRow(label = "R", level = smoothR, palette = palette)
+    }
+}
+
+@Composable
+private fun SingleChannelVuRow(
+    label: String,
+    level: Float,
+    palette: com.example.ui.theme.StudioPalette
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(14.dp)
+        )
+        Canvas(
+            modifier = Modifier
+                .width(176.dp)
+                .height(7.dp)
+        ) {
+            val barCount = 22
+            val gap = 2.5.dp.toPx()
+            val barW = (size.width - gap * (barCount - 1)) / barCount
+            val active = (level * barCount).toInt()
+            for (i in 0 until barCount) {
+                val lit = i < active
+                val color = when {
+                    !lit -> palette.outlineHairline
+                    i >= 18 -> palette.recordCrimson
+                    i >= 14 -> palette.studioAmber
+                    else -> palette.studioEmerald
+                }
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(x = i * (barW + gap), y = 0.5.dp.toPx()),
+                    size = Size(width = barW, height = size.height - 1.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
             }
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(x = i * (barWidth + gap), y = 2.dp.toPx()),
-                size = Size(width = barWidth, height = size.height - 4.dp.toPx()),
-                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-            )
         }
     }
 }
@@ -191,7 +306,7 @@ internal fun ControlSectionHeader(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
                 modifier = Modifier.size(17.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -221,11 +336,12 @@ internal fun <T> SegmentedPillRow(
     tagPrefix: String,
     onSelect: (T) -> Unit
 ) {
+    val palette = OpticRecThemeTokens.palette
     val haptic = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = SurfacePitch,
-        border = BorderStroke(1.dp, OutlineSubtle),
+        color = palette.surfacePitch,
+        border = BorderStroke(1.dp, palette.outlineSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -237,11 +353,11 @@ internal fun <T> SegmentedPillRow(
             options.forEachIndexed { index, item ->
                 val isSelected = item == selected
                 val bgColor by animateColorAsState(
-                    targetValue = if (isSelected) OpticalWhite else Color.Transparent,
+                    targetValue = if (isSelected) palette.opticalWhite else Color.Transparent,
                     label = "seg_bg"
                 )
                 val textColor by animateColorAsState(
-                    targetValue = if (isSelected) OnOpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
+                    targetValue = if (isSelected) palette.onOpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
                     label = "seg_fg"
                 )
                 Box(
@@ -290,6 +406,7 @@ internal fun AudioSourceGrid(
     includeMute: Boolean = true,
     onSelect: (AudioSourceOption) -> Unit
 ) {
+    val palette = OpticRecThemeTokens.palette
     val haptic = LocalHapticFeedback.current
     val items = buildList {
         add(Triple(AudioSourceOption.INTERNAL, Icons.Rounded.GraphicEq, supportsInternalAudio))
@@ -308,15 +425,15 @@ internal fun AudioSourceGrid(
             val isSelected = option == selected
             val canClick = enabled && supported
             val containerColor by animateColorAsState(
-                targetValue = if (isSelected) SurfaceElevated else SurfacePitch,
+                targetValue = if (isSelected) palette.surfaceElevated else palette.surfacePitch,
                 label = "audio_bg"
             )
             val borderColor by animateColorAsState(
-                targetValue = if (isSelected) OpticalWhite else OutlineSubtle,
+                targetValue = if (isSelected) palette.opticalWhite else palette.outlineSubtle,
                 label = "audio_border"
             )
             val contentColor by animateColorAsState(
-                targetValue = if (isSelected) OpticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
+                targetValue = if (isSelected) palette.opticalWhite else MaterialTheme.colorScheme.onSurfaceVariant,
                 label = "audio_fg"
             )
 

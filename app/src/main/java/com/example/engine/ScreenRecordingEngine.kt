@@ -1,23 +1,13 @@
 package com.example.engine
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
-import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.net.Uri
 import android.os.Bundle
@@ -26,12 +16,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
-import androidx.core.content.ContextCompat
 import com.example.data.RecordingsRepository
+import com.example.model.AudioQualityOption
 import com.example.model.AudioSourceOption
+import com.example.model.FramePacingMode
 import com.example.model.ResolvedEncoderConfig
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -42,330 +34,302 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
- * Pixel-identical zero-copy GPU Surface H.265 (HEVC) / H.264 (AVC) + 320 kbps 48 kHz Internal Audio engine.
+ * Modular, zero-copy GPU Surface AV1 / H.265 (HEVC) / H.264 (AVC) + Studio Stereo Audio engine.
  *
- * Engineered for Android 15, Samsung One UI 7, 480 DPI, and arm64-v8a:
- * - Zero-copy GPU VirtualDisplay -> Hardware MediaCodec Surface at exact 1:1 native screen pixels.
- * - Surgical progressive MediaCodec configure tiers preserve exact resolution, requested bitrate,
- *   requested FPS, and BT.709 color accuracy without silently clamping bitrate or dropping to SW codecs.
- * - Frame-accurate pause/resume PTS alignment eliminates cumulative A/V lip-sync drift.
- * - Synchronized PCM ring queue for Internal + Mic mixing prevents choppy/alternating voice frames.
- * - Populates MediaStore WIDTH, HEIGHT, and DURATION metadata immediately on finalization.
+ * Key engineering improvements:
+ * - Delegates all 48 kHz audio capture, mono-to-stereo centering, gain mixing, and Tanh limiting to [StudioAudioCapture].
+ * - Fixes pause/resume A/V lip-sync drift by gating audio muxing on `!awaitKeyFrameAfterResume`
+ *   and advancing audio PTS strictly from muxed AAC samples.
+ * - Fixes FPS fallback tracking so `actualFps` always matches the exact configured encoder rate.
+ * - Tracks real-time measured FPS and live bitrate (kbps) for HUD telemetry.
+ * - Supports Direct Zero-Copy Surface as well as GLES 3.0 CFR Sync Lock & 480 DPI Sharpness Boost.
  */
 class ScreenRecordingEngine(
     private val context: Context,
     private val mediaProjection: MediaProjection,
     private val encoderConfig: ResolvedEncoderConfig,
     private val audioSource: AudioSourceOption,
+    private val audioQuality: AudioQualityOption = AudioQualityOption.AAC_320,
+    private val internalGain: Float = 1.0f,
+    private val micGain: Float = 1.0f,
+    private val framePacingMode: FramePacingMode = FramePacingMode.ZERO_COPY_VFR,
+    private val gpuSharpnessBoost: Boolean = false,
     private val onSystemProjectionStopped: () -> Unit,
     private val onError: (String) -> Unit
 ) {
     companion object {
-        private const val TAG = "OpticRecEngine"
-        private const val AUDIO_SAMPLE_RATE = 48_000
-        private const val AUDIO_CHANNEL_COUNT = 2
-        private const val AUDIO_BITRATE_BPS = 320_000
-        private const val AUDIO_CHUNK_BYTES = 4096 // 1024 stereo 16-bit frames (~21.33 ms)
-        private const val MIC_RING_CAPACITY = AUDIO_CHUNK_BYTES * 6
-        private const val VIDEO_DEQUEUE_TIMEOUT_US = 2_000L
-        private const val AUDIO_DEQUEUE_TIMEOUT_US = 10_000L
+        private const val TAG = "OpticRecVideoEngine"
+        private const val VIDEO_DEQUEUE_TIMEOUT_US = 4_000L
+        private const val AUDIO_DEQUEUE_TIMEOUT_US = 8_000L
         private const val SHUTDOWN_EOS_DEADLINE_MS = 1_200L
     }
 
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
-    private val awaitKeyFrame = AtomicBoolean(true)
-    private val resumeOffsetPending = AtomicBoolean(false)
-    private val bytesWritten = AtomicLong(0L)
-    private val audioLevelBits = AtomicInteger(0)
-    private val measuredFps = AtomicInteger(0)
+    private val awaitKeyFrameAfterResume = AtomicBoolean(false)
 
-    // Exact frame-continuous video timeline & pause compensation
-    private val videoBasePtsUs = AtomicLong(-1L)
-    private val accumulatedVideoPauseUs = AtomicLong(0L)
-    private val audioMuxBasePtsUs = AtomicLong(-1L)
+    private val bytesWritten = AtomicLong(0L)
+    private val measuredFpsAtomic = AtomicInteger(0)
+    private val liveBitrateKbpsAtomic = AtomicInteger(0)
 
     private val muxerLock = Any()
     private var mediaMuxer: MediaMuxer? = null
     @Volatile private var muxerStarted = false
     private var videoTrackIndex = -1
     private var audioTrackIndex = -1
-    private var expectAudioTrack = false
+    @Volatile private var expectsAudioTrack = false
+    @Volatile private var videoFramesMuxed = 0L
+    @Volatile private var maxVideoPtsUs = 0L
 
     private var videoEncoder: MediaCodec? = null
-    private var audioEncoder: MediaCodec? = null
-    private var inputSurface: Surface? = null
-    private var glPacer: GlSurfaceFramePacer? = null
-    @Volatile private var usingGlPacer = false
+    private var videoInputSurface: Surface? = null
+    private var glFramePacer: GlSurfaceFramePacer? = null
     private var virtualDisplay: VirtualDisplay? = null
 
-    private var internalAudioRecord: AudioRecord? = null
-    private var micAudioRecord: AudioRecord? = null
-    private var noiseSuppressor: NoiseSuppressor? = null
-    private var echoCanceler: AcousticEchoCanceler? = null
-
-    // Synchronized circular PCM buffer for glitch-free Internal + Mic mixing
-    private val micRingLock = Any()
-    private val micRing = ByteArray(MIC_RING_CAPACITY)
-    private var micReadPos = 0
-    private var micWritePos = 0
-    private var micAvailableBytes = 0
+    private var audioCapture: StudioAudioCapture? = null
+    private var audioEncoder: MediaCodec? = null
+    @Volatile private var audioSamplesMuxed = 0L
 
     private var outputUri: Uri? = null
     private var outputPfd: ParcelFileDescriptor? = null
 
     private var videoDrainThread: Thread? = null
-    private var audioCaptureThread: Thread? = null
-    private var micSidecarThread: Thread? = null
     private var audioDrainThread: Thread? = null
 
     private var projectionCallback: MediaProjection.Callback? = null
 
-    private var lastRawVideoPtsUs = -1L
-    private var lastVideoPtsUs = -1L
-    private var lastAudioPtsUs = -1L
-    private var videoFramesWritten = 0L
-
-    var activeCodecLabel: String = encoderConfig.codecDisplayLabel
-        private set
     var actualWidth: Int = encoderConfig.width
         private set
     var actualHeight: Int = encoderConfig.height
         private set
-    private var actualEncoderWidth: Int = encoderConfig.encoderWidth
-    private var actualEncoderHeight: Int = encoderConfig.encoderHeight
-    private var actualRotationDegrees: Int = encoderConfig.rotationDegrees
     var actualFps: Int = encoderConfig.fps
         private set
-    var actualBitrateBps: Int = encoderConfig.bitrateBps
+    var activeCodecLabel: String = encoderConfig.codecDisplayLabel
+        private set
+    var activePipelineLabel: String = "Direct"
         private set
 
-    fun getBytesWritten(): Long = bytesWritten.get()
-
     fun isPaused(): Boolean = isPaused.get()
+    fun getBytesWritten(): Long = bytesWritten.get()
+    fun getMeasuredFps(): Int = measuredFpsAtomic.get()
+    fun getLiveBitrateKbps(): Int = liveBitrateKbpsAtomic.get()
+    fun getAudioLevelLeft(): Float = if (isPaused.get()) 0f else (audioCapture?.getLevelLeft() ?: 0f)
+    fun getAudioLevelRight(): Float = if (isPaused.get()) 0f else (audioCapture?.getLevelRight() ?: 0f)
+    fun getAudioLevel(): Float = max(getAudioLevelLeft(), getAudioLevelRight())
 
-    fun getAudioLevel(): Float = Float.fromBits(audioLevelBits.get())
-
-    fun getMeasuredFps(): Int = measuredFps.get()
-
-    @Throws(Exception::class)
     fun start() {
-        if (!isRunning.compareAndSet(false, true)) return
-
+        check(isRunning.compareAndSet(false, true)) { "ScreenRecordingEngine already started" }
         try {
-            // Android 15 MANDATORY: register MediaProjection.Callback BEFORE any capture (AudioPlaybackCapture OR VirtualDisplay)
-            val callback = object : MediaProjection.Callback() {
-                override fun onStop() {
-                    Log.i(TAG, "MediaProjection stopped by system")
-                    onSystemProjectionStopped()
+            registerProjectionCallback()
+            prepareOutputFile()
+            val encResult = configureVideoEncoderWithFallbacks()
+            videoEncoder = encResult.codec
+            actualWidth = encResult.displayWidth
+            actualHeight = encResult.displayHeight
+            actualFps = encResult.fps
+            activeCodecLabel = encResult.codecLabel
+
+            val inputSurface = encResult.codec.createInputSurface()
+            videoInputSurface = inputSurface
+            encResult.codec.start()
+
+            val needsGlPipeline = encResult.rotationDegrees != 0 ||
+                framePacingMode == FramePacingMode.CFR_SYNC_LOCK ||
+                gpuSharpnessBoost
+
+            val vdSurface: Surface = if (needsGlPipeline) {
+                val pacer = GlSurfaceFramePacer(
+                    codecInputSurface = inputSurface,
+                    captureWidth = encResult.displayWidth,
+                    captureHeight = encResult.displayHeight,
+                    encoderWidth = encResult.encoderWidth,
+                    encoderHeight = encResult.encoderHeight,
+                    targetFps = encResult.fps,
+                    rotationDegrees = encResult.rotationDegrees,
+                    enforceConstantFrameRate = framePacingMode == FramePacingMode.CFR_SYNC_LOCK,
+                    enableSharpnessBoost = gpuSharpnessBoost
+                )
+                glFramePacer = pacer
+                val glSurf = pacer.start()
+                activePipelineLabel = buildString {
+                    append(if (pacer.isGlEs3Active) "GLES 3.0" else "GLES 2.0")
+                    if (framePacingMode == FramePacingMode.CFR_SYNC_LOCK) append(" CFR")
+                    if (gpuSharpnessBoost) append(" Sharp")
+                    if (encResult.rotationDegrees == 90) append(" 90°")
                 }
-
-                override fun onCapturedContentResize(width: Int, height: Int) {
-                    Log.d(TAG, "Captured content resized: ${width}x${height}")
-                }
-            }
-            projectionCallback = callback
-            mediaProjection.registerCallback(callback, Handler(Looper.getMainLooper()))
-
-            setupOutputMuxer()
-            setupVideoEncoder()
-            if (actualRotationDegrees != 0) {
-                runCatching { mediaMuxer?.setOrientationHint(actualRotationDegrees) }
-            }
-
-            val audioReady = setupAudioPipeline()
-            expectAudioTrack = audioReady
-
-            val codecSurface = inputSurface
-                ?: throw IllegalStateException("Video encoder input surface missing")
-
-            // Zero-lag native architecture:
-            // - When rotationDegrees == 0: attach VirtualDisplay DIRECTLY to MediaCodec.createInputSurface()
-            //   (ZERO OpenGL ES overhead, ZERO extra GPU render pass, 100% pixel-identical frames, zero lag).
-            // - When rotationDegrees != 0 (portrait 1:1 onto landscape-only hardware VPU): use the
-            //   event-driven GL rotator which sleeps with 0% GPU until SurfaceFlinger produces a new frame.
-            val vdTargetSurface: Surface = if (actualRotationDegrees != 0) {
-                runCatching {
-                    val pacer = GlSurfaceFramePacer(
-                        codecInputSurface = codecSurface,
-                        captureWidth = actualWidth,
-                        captureHeight = actualHeight,
-                        encoderWidth = actualEncoderWidth,
-                        encoderHeight = actualEncoderHeight,
-                        targetFps = actualFps,
-                        rotationDegrees = actualRotationDegrees
-                    )
-                    val surface = pacer.start()
-                    glPacer = pacer
-                    usingGlPacer = true
-                    surface
-                }.onFailure { err ->
-                    Log.w(TAG, "Event-driven GL rotator unavailable, using direct surface: ${err.message}")
-                    usingGlPacer = false
-                }.getOrElse {
-                    codecSurface
-                }
+                glSurf
             } else {
-                usingGlPacer = false
-                codecSurface
+                activePipelineLabel = "Zero-Copy Direct"
+                inputSurface
             }
+
+            if (encResult.rotationDegrees != 0) {
+                runCatching { mediaMuxer?.setOrientationHint(encResult.rotationDegrees) }
+            }
+
+            setupAudioPipelineIfRequested()
 
             virtualDisplay = mediaProjection.createVirtualDisplay(
                 "OpticRecDisplay",
-                actualWidth,
-                actualHeight,
+                encResult.displayWidth,
+                encResult.displayHeight,
                 encoderConfig.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                vdTargetSurface,
+                vdSurface,
                 null,
                 null
-            )
+            ) ?: throw IllegalStateException("Unable to create VirtualDisplay")
 
-            startWorkerThreads(audioReady)
+            videoDrainThread = thread(name = "OpticRec-VideoDrain") {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                runVideoDrainLoop(encResult.codec)
+            }
+
+            val cap = audioCapture
+            val aEnc = audioEncoder
+            if (cap != null && aEnc != null) {
+                audioDrainThread = thread(name = "OpticRec-AudioDrain") {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                    runAudioDrainLoop(aEnc)
+                }
+                cap.start(
+                    onPcmChunk = { pcm, len -> feedAudioEncoder(aEnc, pcm, len) },
+                    onFinished = { signalAudioEos(aEnc) }
+                )
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start recording engine", e)
+            Log.e(TAG, "Failed to start ScreenRecordingEngine", e)
             stopAndFinalize(deleteIncomplete = true)
             throw e
         }
     }
 
     fun pause() {
-        if (!isRunning.get()) return
-        if (isPaused.compareAndSet(false, true)) {
-            glPacer?.setPaused(true)
-            audioLevelBits.set(0f.toRawBits())
-            measuredFps.set(0)
-            synchronized(micRingLock) {
-                micReadPos = 0
-                micWritePos = 0
-                micAvailableBytes = 0
+        if (!isRunning.get() || !isPaused.compareAndSet(false, true)) return
+        audioCapture?.setPaused(true)
+        glFramePacer?.setPaused(true)
+        if (glFramePacer == null) {
+            runCatching {
+                videoEncoder?.setParameters(Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 1)
+                })
             }
         }
     }
 
     fun resume() {
-        if (!isRunning.get()) return
-        if (isPaused.compareAndSet(true, false)) {
-            awaitKeyFrame.set(true)
-            if (!usingGlPacer) {
-                resumeOffsetPending.set(true)
+        if (!isRunning.get() || !isPaused.compareAndSet(true, false)) return
+        awaitKeyFrameAfterResume.set(true)
+        glFramePacer?.setPaused(false)
+        if (glFramePacer == null) {
+            runCatching {
+                videoEncoder?.setParameters(Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 0)
+                })
             }
-            glPacer?.setPaused(false)
-            requestVideoKeyFrame()
         }
-    }
-
-    private fun requestVideoKeyFrame() {
         runCatching {
-            val params = Bundle().apply {
+            videoEncoder?.setParameters(Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-            }
-            videoEncoder?.setParameters(params)
+            })
         }
+        audioCapture?.setPaused(false)
     }
 
-    fun stopAndFinalize(deleteIncomplete: Boolean = false): Uri? {
-        if (!isRunning.compareAndSet(true, false)) {
-            return outputUri
-        }
-
+    fun stopAndFinalize(deleteIncomplete: Boolean): Uri? {
+        isRunning.set(false)
         isPaused.set(false)
-        audioLevelBits.set(0f.toRawBits())
-
-        // Stop GL pacer BEFORE signaling EOS so no swapBuffers races with EOS
-        runCatching { glPacer?.stop() }
-        glPacer = null
-
-        runCatching { videoEncoder?.signalEndOfInputStream() }
-        runCatching { internalAudioRecord?.stop() }
-        runCatching { micAudioRecord?.stop() }
-
-        runCatching { micSidecarThread?.join(1000) }
-        runCatching { audioCaptureThread?.join(1500) }
-        runCatching { audioDrainThread?.join(1500) }
-        runCatching { videoDrainThread?.join(2000) }
 
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
 
-        projectionCallback?.let { cb ->
-            runCatching { mediaProjection.unregisterCallback(cb) }
-        }
-        projectionCallback = null
-        runCatching { mediaProjection.stop() }
+        runCatching { glFramePacer?.stopAndRelease() }
+        glFramePacer = null
 
-        runCatching { noiseSuppressor?.release() }
-        noiseSuppressor = null
-        runCatching { echoCanceler?.release() }
-        echoCanceler = null
+        runCatching { audioCapture?.stopAndRelease() }
+        audioCapture = null
 
-        runCatching { internalAudioRecord?.release() }
-        internalAudioRecord = null
-        runCatching { micAudioRecord?.release() }
-        micAudioRecord = null
+        runCatching { videoEncoder?.signalEndOfInputStream() }
+
+        runCatching { videoDrainThread?.join(SHUTDOWN_EOS_DEADLINE_MS) }
+        runCatching { audioDrainThread?.join(SHUTDOWN_EOS_DEADLINE_MS) }
+        videoDrainThread = null
+        audioDrainThread = null
 
         runCatching { videoEncoder?.stop() }
         runCatching { videoEncoder?.release() }
         videoEncoder = null
 
+        runCatching { videoInputSurface?.release() }
+        videoInputSurface = null
+
         runCatching { audioEncoder?.stop() }
         runCatching { audioEncoder?.release() }
         audioEncoder = null
 
-        runCatching { inputSurface?.release() }
-        inputSurface = null
-
-        var savedSuccessfully = false
+        var muxerCleanStop = false
         synchronized(muxerLock) {
-            if (muxerStarted && videoFramesWritten > 0L) {
+            if (muxerStarted) {
                 runCatching {
                     mediaMuxer?.stop()
-                    savedSuccessfully = true
-                }.onFailure {
-                    Log.e(TAG, "MediaMuxer stop failed", it)
-                }
+                    muxerCleanStop = true
+                }.onFailure { Log.w(TAG, "MediaMuxer stop failed", it) }
             }
             runCatching { mediaMuxer?.release() }
             mediaMuxer = null
             muxerStarted = false
         }
 
+        projectionCallback?.let { cb -> runCatching { mediaProjection.unregisterCallback(cb) } }
+        projectionCallback = null
+        runCatching { mediaProjection.stop() }
+
         runCatching { outputPfd?.close() }
         outputPfd = null
 
-        val recordedDurationMs = if (lastVideoPtsUs > 0L) (lastVideoPtsUs / 1000L) else 0L
         val uri = outputUri
-        if (uri != null) {
-            if (savedSuccessfully && !deleteIncomplete) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Video.Media.IS_PENDING, 0)
-                    put(MediaStore.Video.Media.WIDTH, actualWidth)
-                    put(MediaStore.Video.Media.HEIGHT, actualHeight)
-                    if (recordedDurationMs > 0L) {
-                        put(MediaStore.Video.Media.DURATION, recordedDurationMs)
-                    }
-                }
-                runCatching { context.contentResolver.update(uri, values, null, null) }
-            } else {
-                runCatching { context.contentResolver.delete(uri, null, null) }
-                outputUri = null
-            }
-        }
+        outputUri = null
+        val savedValid = !deleteIncomplete && muxerCleanStop && videoFramesMuxed > 0L && uri != null
 
-        return if (savedSuccessfully && !deleteIncomplete) outputUri else null
+        if (savedValid) {
+            val finalizeValues = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+                put(MediaStore.Video.Media.WIDTH, actualWidth)
+                put(MediaStore.Video.Media.HEIGHT, actualHeight)
+                if (maxVideoPtsUs > 0L) {
+                    put(MediaStore.Video.Media.DURATION, maxVideoPtsUs / 1000L)
+                }
+            }
+            runCatching { context.contentResolver.update(uri, finalizeValues, null, null) }
+            return uri
+        } else {
+            if (uri != null) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+            return null
+        }
     }
 
-    private fun setupOutputMuxer() {
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val fileName = "OpticRec_$timestamp.mp4"
+    private fun registerProjectionCallback() {
+        val cb = object : MediaProjection.Callback() {
+            override fun onStop() {
+                if (isRunning.get()) {
+                    onSystemProjectionStopped()
+                }
+            }
+        }
+        projectionCallback = cb
+        mediaProjection.registerCallback(cb, Handler(Looper.getMainLooper()))
+    }
 
+    private fun prepareOutputFile() {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "OpticRec_$stamp.mp4"
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(
                 MediaStore.Video.Media.RELATIVE_PATH,
@@ -373,789 +337,277 @@ class ScreenRecordingEngine(
             )
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
-        val uri = context.contentResolver.insert(
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            values
-        ) ?: throw IllegalStateException("Unable to create MediaStore video entry")
-
+        val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Failed to create MediaStore video entry")
         val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
-            ?: throw IllegalStateException("Unable to open video file descriptor")
-
+            ?: throw IllegalStateException("Failed to open video file descriptor")
         outputUri = uri
         outputPfd = pfd
         mediaMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     }
 
-    /**
-     * Surgical progressive codec configuration for sustained true 60/90 FPS:
-     * 1. Full Mastering (exact encoderWxH, requested FPS, Bitrate, VBR, Full-Range BT.709, Profile+Level, Realtime Clock, 0 B-frames)
-     * 2. High-FPS BT.709 (drops Profile+FullRange, KEEPS OperatingRate+Priority+VBR+0 B-frames)
-     * 3. High-FPS Core (drops Color metadata if HAL dislikes it, KEEPS OperatingRate+Priority)
-     * 4. Core without OperatingRate (if vendor HAL rejects KEY_OPERATING_RATE)
-     * 5. Clean FPS step-down (90 -> 60 if HAL strictly rejects 90)
-     * 6. Strict-Bounds & System MIME fallback
-     */
-    private fun setupVideoEncoder() {
-        val encW = actualEncoderWidth
-        val encH = actualEncoderHeight
-        val fps = encoderConfig.fps
-        val bitrate = encoderConfig.bitrateBps
-        val mime = encoderConfig.mimeType
+    private data class ConfiguredVideoResult(
+        val codec: MediaCodec,
+        val displayWidth: Int,
+        val displayHeight: Int,
+        val encoderWidth: Int,
+        val encoderHeight: Int,
+        val rotationDegrees: Int,
+        val fps: Int,
+        val codecLabel: String
+    )
 
-        var configured: MediaCodec? = null
-
-        // Tier 1: Full Mastering on selected hardware codec (BT.709 SDR Limited — matches Android Surface->YUV CSC)
-        configured = tryConfigureNamed(
-            w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-            includeProfile = true, includeColorMeta = true, fullRangeColor = false,
-            includeRealtimeClock = true, includeVbr = true, disableBFrames = true
+    private fun configureVideoEncoderWithFallbacks(): ConfiguredVideoResult {
+        val cfg = encoderConfig
+        val baseLabel = cfg.codecDisplayLabel
+        val attempts = listOf(
+            // Tier 1: Exact requested hardware config (full profile/level + VBR + BT.709)
+            EncoderAttempt(cfg.codecName, cfg.mimeType, baseLabel, cfg.width, cfg.height, cfg.encoderWidth, cfg.encoderHeight, cfg.rotationDegrees, cfg.fps, cfg.bitrateBps, useProfile = true, useVbr = cfg.supportsVbr),
+            // Tier 2: Same resolution/FPS without explicit profile/level or bitrate mode hint
+            EncoderAttempt(cfg.codecName, cfg.mimeType, baseLabel, cfg.width, cfg.height, cfg.encoderWidth, cfg.encoderHeight, cfg.rotationDegrees, cfg.fps, cfg.bitrateBps, useProfile = false, useVbr = false),
+            // Tier 3: Step down FPS cleanly (fixes operator precedence bug -> actualFps matches configured FPS)
+            EncoderAttempt(cfg.codecName, cfg.mimeType, baseLabel, cfg.width, cfg.height, cfg.encoderWidth, cfg.encoderHeight, cfg.rotationDegrees, cfg.fps.coerceAtMost(60), (cfg.bitrateBps * 0.85).roundToInt(), useProfile = false, useVbr = false),
+            // Tier 4: Universal H.264 60 FPS hardware fallback
+            EncoderAttempt("", MediaFormat.MIMETYPE_VIDEO_AVC, "H.264 HW", cfg.width, cfg.height, cfg.width, cfg.height, 0, cfg.fps.coerceAtMost(60), (cfg.bitrateBps * 0.8).roundToInt().coerceAtLeast(6_000_000), useProfile = false, useVbr = false)
         )
 
-        // Tier 2: Standard BT.709 + VBR + Realtime Clock + 0 B-frames (drops explicit Profile/Level)
-        if (configured == null) {
-            configured = tryConfigureNamed(
-                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = true, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
-            )
-        }
-
-        // Tier 3: Minimal core format + Realtime Clock (drops Color metadata & Profile)
-        if (configured == null) {
-            configured = tryConfigureNamed(
-                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
-            ) ?: tryConfigureNamed(
-                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = false, disableBFrames = false
-            )
-        }
-
-        // Tier 4: Without KEY_OPERATING_RATE in case vendor HAL rejects operating-rate hint
-        if (configured == null) {
-            configured = tryConfigureNamed(
-                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = false, includeVbr = true, disableBFrames = false
-            ) ?: tryConfigureNamed(
-                w = encW, h = encH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
-            )
-        }
-
-        // Tier 5: If vendor HAL strictly rejects 120/90 in configure(), step cleanly 120 -> 90 -> 60
-        if (configured == null && fps > 90) {
-            configured = tryConfigureNamed(
-                w = encW, h = encH, formatFps = 90, operatingFps = 90, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
-            )?.also { actualFps = 90 }
-        }
-        if (configured == null && fps > 60) {
-            configured = tryConfigureNamed(
-                w = encW, h = encH, formatFps = 60, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = true, disableBFrames = true
-            ) ?: tryConfigureNamed(
-                w = encW, h = encH, formatFps = 60, operatingFps = 60, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
-            )?.also { actualFps = 60 }
-        }
-
-        // Tier 5B: Some vendor HALs require KEY_FRAME_RATE=30 in configure()
-        if (configured == null) {
-            configured = tryConfigureNamed(
-                w = encW, h = encH, formatFps = 30, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = false, disableBFrames = false
-            ) ?: tryConfigureNamed(
-                w = encW, h = encH, formatFps = 30, operatingFps = 30, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
-            )?.also { actualFps = 30 }
-        }
-
-        // Tier 6: Only if strict vendor HAL rejected encoder dimensions at runtime
-        if (configured == null && (encW > encoderConfig.maxSupportedWidth || encH > encoderConfig.maxSupportedHeight)) {
-            val scale = min(
-                encoderConfig.maxSupportedWidth.toDouble() / encW.toDouble(),
-                encoderConfig.maxSupportedHeight.toDouble() / encH.toDouble()
-            ).coerceAtMost(1.0)
-            val wAlign = max(2, encoderConfig.widthAlignment)
-            val hAlign = max(2, encoderConfig.heightAlignment)
-            val fitW = max(wAlign, (((encW * scale).roundToInt()) / wAlign) * wAlign)
-            val fitH = max(hAlign, (((encH * scale).roundToInt()) / hAlign) * hAlign)
-
-            configured = tryConfigureNamed(
-                w = fitW, h = fitH, formatFps = fps, operatingFps = fps, bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = true, includeVbr = true, disableBFrames = false
-            ) ?: tryConfigureNamed(
-                w = fitW, h = fitH, formatFps = min(fps, 60), operatingFps = min(fps, 60), bitrate = bitrate,
-                includeProfile = false, includeColorMeta = false, fullRangeColor = false,
-                includeRealtimeClock = false, includeVbr = false, disableBFrames = false
-            )?.also { actualFps = min(fps, 60) }
-
-            if (configured != null) {
-                actualEncoderWidth = fitW
-                actualEncoderHeight = fitH
-                if (actualRotationDegrees == 90) {
-                    actualWidth = fitH
-                    actualHeight = fitW
+        var lastError: Throwable? = null
+        for (attempt in attempts) {
+            val created = runCatching {
+                val codec = if (attempt.codecName.isNotBlank()) {
+                    MediaCodec.createByCodecName(attempt.codecName)
                 } else {
-                    actualWidth = fitW
-                    actualHeight = fitH
+                    MediaCodec.createEncoderByType(attempt.mime)
                 }
-            }
-        }
-
-        // Tier 7: System MIME fallback (preserving exact resolution and requested bitrate)
-        if (configured == null) {
-            val altMime = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
-                MediaFormat.MIMETYPE_VIDEO_AVC
-            } else {
-                MediaFormat.MIMETYPE_VIDEO_HEVC
-            }
-            configured = createEncoderByMime(mime, actualEncoderWidth, actualEncoderHeight, min(fps, 60), bitrate)?.also {
-                actualFps = min(fps, 60)
-                activeCodecLabel = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
-            } ?: createEncoderByMime(altMime, actualEncoderWidth, actualEncoderHeight, min(fps, 60), bitrate)?.also {
-                actualFps = min(fps, 60)
-                activeCodecLabel = if (altMime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264"
-            }
-        }
-
-        val codec = configured
-            ?: throw IllegalStateException("No compatible video encoder found for ${encW}x${encH}")
-
-        actualBitrateBps = bitrate
-        videoEncoder = codec
-        val surface = codec.createInputSurface()
-        inputSurface = surface
-        codec.start()
-        Log.i(
-            TAG,
-            "Video encoder started: $activeCodecLabel (${encoderConfig.codecName}) " +
-                "display=${actualWidth}x${actualHeight} encoder=${actualEncoderWidth}x${actualEncoderHeight} " +
-                "rot=${actualRotationDegrees}° @ ${actualFps}fps, ${actualBitrateBps / 1_000_000.0} Mbps"
-        )
-    }
-
-    private fun tryConfigureNamed(
-        w: Int,
-        h: Int,
-        formatFps: Int,
-        operatingFps: Int,
-        bitrate: Int,
-        includeProfile: Boolean,
-        includeColorMeta: Boolean,
-        fullRangeColor: Boolean,
-        includeRealtimeClock: Boolean,
-        includeVbr: Boolean,
-        disableBFrames: Boolean
-    ): MediaCodec? {
-        if (encoderConfig.codecName.isBlank()) return null
-        val format = buildVideoFormat(
-            mimeType = encoderConfig.mimeType,
-            w = w,
-            h = h,
-            formatFps = formatFps,
-            operatingFps = operatingFps,
-            bitrate = bitrate,
-            includeProfile = includeProfile,
-            includeColorMeta = includeColorMeta,
-            fullRangeColor = fullRangeColor,
-            includeRealtimeClock = includeRealtimeClock,
-            includeVbr = includeVbr,
-            disableBFrames = disableBFrames
-        )
-        return runCatching {
-            val codec = MediaCodec.createByCodecName(encoderConfig.codecName)
-            try {
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec
-            } catch (e: Exception) {
-                runCatching { codec.release() }
-                throw e
-            }
-        }.onFailure {
-            Log.w(
-                TAG,
-                "Configure retry (${encoderConfig.codecName} ${w}x${h}@${formatFps}fps " +
-                    "profile=$includeProfile color=$includeColorMeta rt=$includeRealtimeClock " +
-                    "vbr=$includeVbr noB=$disableBFrames): ${it.message}"
-            )
-        }.getOrNull()
-    }
-
-    private fun buildVideoFormat(
-        mimeType: String,
-        w: Int,
-        h: Int,
-        formatFps: Int,
-        operatingFps: Int,
-        bitrate: Int,
-        includeProfile: Boolean,
-        includeColorMeta: Boolean,
-        fullRangeColor: Boolean,
-        includeRealtimeClock: Boolean,
-        includeVbr: Boolean,
-        disableBFrames: Boolean
-    ): MediaFormat {
-        return MediaFormat.createVideoFormat(mimeType, w, h).apply {
-            setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-            )
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, formatFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-
-            if (includeColorMeta) {
-                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                setInteger(
-                    MediaFormat.KEY_COLOR_RANGE,
-                    if (fullRangeColor) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED
-                )
-            }
-
-            if (includeVbr && encoderConfig.supportsVbr) {
-                setInteger(
-                    MediaFormat.KEY_BITRATE_MODE,
-                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
-                )
-            }
-
-            if (includeRealtimeClock) {
-                setInteger(MediaFormat.KEY_OPERATING_RATE, operatingFps)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                // Direct zero-copy surface mode (0° rotation): exact frame-period repeat inside
-                // Stagefright GraphicBufferSource (0% GPU overhead) keeps static and motion frames
-                // locked at full target FPS without dropping to 23-30 FPS.
-                if (actualRotationDegrees == 0) {
-                    val repeatUs = (1_000_000L / formatFps.coerceIn(30, 120)).coerceAtLeast(8_000L)
-                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, repeatUs)
-                }
-            }
-
-            if (disableBFrames) {
-                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            }
-
-            if (includeProfile && encoderConfig.preferredProfile != null && encoderConfig.preferredLevel != null) {
-                setInteger(MediaFormat.KEY_PROFILE, encoderConfig.preferredProfile)
-                setInteger(MediaFormat.KEY_LEVEL, encoderConfig.preferredLevel)
-            }
-        }
-    }
-
-    private fun createEncoderByMime(
-        mime: String,
-        w: Int,
-        h: Int,
-        fps: Int,
-        bitrate: Int
-    ): MediaCodec? {
-        return runCatching {
-            val format = MediaFormat.createVideoFormat(mime, w, h).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-            }
-            val codec = MediaCodec.createEncoderByType(mime)
-            try {
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec
-            } catch (e: Exception) {
-                runCatching { codec.release() }
-                throw e
-            }
-        }.getOrNull()
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun setupAudioPipeline(): Boolean {
-        if (audioSource == AudioSourceOption.MUTE) return false
-
-        val hasAudioPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudioPerm) return false
-
-        val minBuf = AudioRecord.getMinBufferSize(
-            AUDIO_SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_STEREO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(AUDIO_CHUNK_BYTES)
-        val bufferSize = minBuf * 2
-
-        val audioFormatStereo = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(AUDIO_SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-            .build()
-
-        var internalOpened = false
-        var micOpened = false
-
-        if (audioSource.capturesInternal) {
-            runCatching {
-                val playbackConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build()
-
-                val rec = AudioRecord.Builder()
-                    .setAudioFormat(audioFormatStereo)
-                    .setBufferSizeInBytes(bufferSize)
-                    .setAudioPlaybackCaptureConfig(playbackConfig)
-                    .build()
-
-                if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                    internalAudioRecord = rec
-                    internalOpened = true
-                } else {
-                    rec.release()
-                }
-            }.onFailure {
-                Log.w(TAG, "Internal AudioPlaybackCapture init failed", it)
-            }
-        }
-
-        if (audioSource.capturesMic) {
-            runCatching {
-                val rec = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.MIC)
-                    .setAudioFormat(audioFormatStereo)
-                    .setBufferSizeInBytes(bufferSize)
-                    .build()
-
-                if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                    micAudioRecord = rec
-                    micOpened = true
-                    attachMicAudioEffects(rec.audioSessionId)
-                } else {
-                    rec.release()
-                }
-            }.onFailure {
-                Log.w(TAG, "Mic AudioRecord init failed", it)
-            }
-        }
-
-        if (!internalOpened && !micOpened) {
-            return false
-        }
-
-        return configureAacEncoder(AUDIO_BITRATE_BPS, bufferSize)
-            || configureAacEncoder(256_000, bufferSize)
-            || configureAacEncoder(192_000, bufferSize)
-            || run {
-                runCatching { internalAudioRecord?.release() }
-                runCatching { micAudioRecord?.release() }
-                internalAudioRecord = null
-                micAudioRecord = null
-                false
-            }
-    }
-
-    private fun configureAacEncoder(bitrateBps: Int, maxInputSize: Int): Boolean {
-        return runCatching {
-            val aacFormat = MediaFormat.createAudioFormat(
-                MediaFormat.MIMETYPE_AUDIO_AAC,
-                AUDIO_SAMPLE_RATE,
-                AUDIO_CHANNEL_COUNT
-            ).apply {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputSize)
-            }
-
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            try {
-                codec.configure(aacFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec.start()
-                audioEncoder = codec
-                true
-            } catch (e: Exception) {
-                runCatching { codec.release() }
-                throw e
-            }
-        }.getOrDefault(false)
-    }
-
-    private fun attachMicAudioEffects(audioSessionId: Int) {
-        if (NoiseSuppressor.isAvailable()) {
-            runCatching {
-                noiseSuppressor = NoiseSuppressor.create(audioSessionId)?.apply {
-                    enabled = true
-                }
-            }
-        }
-        if (AcousticEchoCanceler.isAvailable()) {
-            runCatching {
-                echoCanceler = AcousticEchoCanceler.create(audioSessionId)?.apply {
-                    enabled = true
-                }
-            }
-        }
-    }
-
-    private fun startWorkerThreads(audioReady: Boolean) {
-        videoDrainThread = thread(name = "OpticRec-VideoDrain") {
-            // Keep at DEFAULT priority so foreground app UI and SurfaceFlinger never lag or freeze
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
-            drainVideoEncoder()
-        }
-
-        if (audioReady) {
-            if (internalAudioRecord != null && micAudioRecord != null) {
-                micSidecarThread = thread(name = "OpticRec-MicSidecar") {
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-                    captureMicSidecar()
-                }
-            }
-
-            audioCaptureThread = thread(name = "OpticRec-AudioCapture") {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-                captureAndFeedAudio()
-            }
-            audioDrainThread = thread(name = "OpticRec-AudioDrain") {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-                drainAudioEncoder()
-            }
-        }
-    }
-
-    private fun captureMicSidecar() {
-        val mic = micAudioRecord ?: return
-        runCatching { mic.startRecording() }
-        val localBuf = ByteArray(AUDIO_CHUNK_BYTES)
-
-        while (isRunning.get()) {
-            val read = mic.read(localBuf, 0, AUDIO_CHUNK_BYTES)
-            if (read < 0) break
-            if (read == 0) {
-                runCatching { Thread.sleep(5) }
-                continue
-            }
-            if (!isPaused.get()) {
-                writeMicRing(localBuf, read)
-            }
-        }
-    }
-
-    private fun writeMicRing(src: ByteArray, length: Int) {
-        synchronized(micRingLock) {
-            val toWrite = min(length, MIC_RING_CAPACITY)
-            val overflow = (micAvailableBytes + toWrite) - MIC_RING_CAPACITY
-            if (overflow > 0) {
-                micReadPos = (micReadPos + overflow) % MIC_RING_CAPACITY
-                micAvailableBytes -= overflow
-            }
-            val firstPart = min(toWrite, MIC_RING_CAPACITY - micWritePos)
-            System.arraycopy(src, 0, micRing, micWritePos, firstPart)
-            if (toWrite > firstPart) {
-                System.arraycopy(src, firstPart, micRing, 0, toWrite - firstPart)
-            }
-            micWritePos = (micWritePos + toWrite) % MIC_RING_CAPACITY
-            micAvailableBytes += toWrite
-        }
-    }
-
-    private fun readMicRing(dst: ByteArray, requested: Int): Int {
-        synchronized(micRingLock) {
-            val toRead = min(requested, micAvailableBytes)
-            if (toRead <= 0) return 0
-            val firstPart = min(toRead, MIC_RING_CAPACITY - micReadPos)
-            System.arraycopy(micRing, micReadPos, dst, 0, firstPart)
-            if (toRead > firstPart) {
-                System.arraycopy(micRing, 0, dst, firstPart, toRead - firstPart)
-            }
-            micReadPos = (micReadPos + toRead) % MIC_RING_CAPACITY
-            micAvailableBytes -= toRead
-            return toRead
-        }
-    }
-
-    private fun drainVideoEncoder() {
-        val codec = videoEncoder ?: return
-        val bufferInfo = MediaCodec.BufferInfo()
-        val formatWaitStartMs = System.currentTimeMillis()
-        val nominalFrameUs = (1_000_000L / actualFps.coerceAtLeast(30))
-        var stopDeadlineMs = 0L
-        var fpsWindowStartNs = 0L
-        var fpsWindowFrames = 0
-
-        var nextTimeoutUs = VIDEO_DEQUEUE_TIMEOUT_US
-
-        while (true) {
-            val outIndex = try {
-                codec.dequeueOutputBuffer(bufferInfo, nextTimeoutUs)
-            } catch (e: Exception) {
-                if (isRunning.get()) {
-                    Log.e(TAG, "Video dequeue error", e)
-                    onError("Video encoder interrupted")
-                }
-                break
-            }
-
-            when {
-                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    nextTimeoutUs = VIDEO_DEQUEUE_TIMEOUT_US
-                    if (!isRunning.get()) {
-                        val now = System.currentTimeMillis()
-                        if (stopDeadlineMs == 0L) stopDeadlineMs = now + SHUTDOWN_EOS_DEADLINE_MS
-                        if (now >= stopDeadlineMs) {
-                            Log.d(TAG, "Bounded EOS wait reached; finalizing cleanly")
-                            break
+                try {
+                    val format = MediaFormat.createVideoFormat(attempt.mime, attempt.encW, attempt.encH).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                        setInteger(MediaFormat.KEY_BIT_RATE, attempt.bitrateBps)
+                        setInteger(MediaFormat.KEY_FRAME_RATE, attempt.fps)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                        setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                        setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        if (attempt.useVbr) {
+                            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                        }
+                        if (attempt.useProfile && cfg.preferredProfile != null && cfg.preferredLevel != null) {
+                            setInteger(MediaFormat.KEY_PROFILE, cfg.preferredProfile)
+                            setInteger(MediaFormat.KEY_LEVEL, cfg.preferredLevel)
                         }
                     }
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    ConfiguredVideoResult(
+                        codec = codec,
+                        displayWidth = attempt.dispW,
+                        displayHeight = attempt.dispH,
+                        encoderWidth = attempt.encW,
+                        encoderHeight = attempt.encH,
+                        rotationDegrees = attempt.rotation,
+                        fps = attempt.fps,
+                        codecLabel = attempt.label
+                    )
+                } catch (e: Exception) {
+                    runCatching { codec.release() }
+                    throw e
                 }
-                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    nextTimeoutUs = 0L
+            }.onFailure { lastError = it }.getOrNull()
+
+            if (created != null) return created
+        }
+        throw IllegalStateException("Video encoder configuration failed: ${lastError?.message}", lastError)
+    }
+
+    private data class EncoderAttempt(
+        val codecName: String,
+        val mime: String,
+        val label: String,
+        val dispW: Int,
+        val dispH: Int,
+        val encW: Int,
+        val encH: Int,
+        val rotation: Int,
+        val fps: Int,
+        val bitrateBps: Int,
+        val useProfile: Boolean,
+        val useVbr: Boolean
+    )
+
+    private fun setupAudioPipelineIfRequested() {
+        if (audioSource == AudioSourceOption.MUTE) {
+            expectsAudioTrack = false
+            return
+        }
+        val capture = StudioAudioCapture(
+            context = context,
+            mediaProjection = mediaProjection,
+            audioSource = audioSource,
+            internalGain = internalGain,
+            micGain = micGain
+        )
+        if (!capture.prepare()) {
+            expectsAudioTrack = false
+            return
+        }
+        val targetBitrate = if (audioQuality.isLosslessWav) 320_000 else audioQuality.bitrateBps
+        val encoderPair = StudioAudioCapture.createAacEncoder(targetBitrate, capture.recommendedBufferSize)
+        if (encoderPair == null) {
+            capture.stopAndRelease()
+            expectsAudioTrack = false
+            return
+        }
+        audioCapture = capture
+        audioEncoder = encoderPair.first
+        expectsAudioTrack = true
+    }
+
+    private fun runVideoDrainLoop(codec: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        var firstRawPtsUs = -1L
+        var pausedOffsetUs = 0L
+        var lastRawPtsUs = -1L
+        var lastMuxedPtsUs = -1L
+
+        var windowStartMs = SystemClock.elapsedRealtime()
+        var windowFrames = 0
+        var windowBytes = 0L
+
+        while (true) {
+            val outIdx = runCatching { codec.dequeueOutputBuffer(info, VIDEO_DEQUEUE_TIMEOUT_US) }.getOrDefault(-999)
+            if (outIdx == -999) break
+
+            when {
+                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     synchronized(muxerLock) {
-                        if (videoTrackIndex == -1) {
+                        if (videoTrackIndex < 0) {
                             videoTrackIndex = mediaMuxer?.addTrack(codec.outputFormat) ?: -1
                             tryStartMuxerLocked()
                         }
                     }
                 }
-                outIndex >= 0 -> {
-                    nextTimeoutUs = 0L
-                    val encodedData = codec.getOutputBuffer(outIndex)
-                    val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val isKeyFrame = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                outIdx >= 0 -> {
+                    val buf = codec.getOutputBuffer(outIdx)
+                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
 
-                    if (!isConfig && encodedData != null && bufferInfo.size > 0) {
-                        if (!muxerStarted && expectAudioTrack &&
-                            System.currentTimeMillis() - formatWaitStartMs > 1200L
-                        ) {
-                            synchronized(muxerLock) {
-                                if (!muxerStarted && videoTrackIndex >= 0) {
-                                    expectAudioTrack = false
-                                    tryStartMuxerLocked()
+                    if (!isConfig && buf != null && info.size > 0) {
+                        if (isPaused.get()) {
+                            // Drop stray in-flight frames while paused
+                        } else {
+                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            if (awaitKeyFrameAfterResume.get()) {
+                                if (isKey) {
+                                    // Anchor resumed PTS cleanly right after last muxed frame
+                                    if (firstRawPtsUs >= 0L && lastMuxedPtsUs >= 0L) {
+                                        val frameStepUs = (1_000_000L / actualFps.coerceAtLeast(30))
+                                        val desiredRelPts = lastMuxedPtsUs + frameStepUs
+                                        pausedOffsetUs = (info.presentationTimeUs - firstRawPtsUs) - desiredRelPts
+                                    }
+                                    awaitKeyFrameAfterResume.set(false)
+                                } else {
+                                    codec.releaseOutputBuffer(outIdx, false)
+                                    continue
                                 }
                             }
-                        }
 
-                        if (isPaused.get()) {
-                            fpsWindowStartNs = 0L
-                            fpsWindowFrames = 0
-                        } else if (muxerStarted && videoTrackIndex >= 0) {
-                            val waitingForKey = awaitKeyFrame.get()
-                            if (!waitingForKey || isKeyFrame) {
-                                if (waitingForKey && isKeyFrame) {
-                                    awaitKeyFrame.set(false)
-                                }
+                            if (firstRawPtsUs < 0L) firstRawPtsUs = info.presentationTimeUs
+                            if (lastRawPtsUs >= 0L && info.presentationTimeUs < lastRawPtsUs) {
+                                pausedOffsetUs -= (lastRawPtsUs - info.presentationTimeUs)
+                            }
+                            lastRawPtsUs = info.presentationTimeUs
 
-                                val rawPtsUs = bufferInfo.presentationTimeUs
-                                videoBasePtsUs.compareAndSet(-1L, rawPtsUs)
+                            val relPts = (info.presentationTimeUs - firstRawPtsUs - pausedOffsetUs)
+                                .coerceAtLeast(if (lastMuxedPtsUs >= 0L) lastMuxedPtsUs + 1_000L else 0L)
 
-                                // Direct-surface fallback pause offset (GlSurfaceFramePacer already emits pause-free PTS)
-                                if (!usingGlPacer &&
-                                    resumeOffsetPending.compareAndSet(true, false) &&
-                                    lastRawVideoPtsUs >= 0L
-                                ) {
-                                    val gapUs = (rawPtsUs - lastRawVideoPtsUs) - nominalFrameUs
-                                    if (gapUs > 0L) {
-                                        accumulatedVideoPauseUs.addAndGet(gapUs)
-                                    }
-                                }
-                                lastRawVideoPtsUs = rawPtsUs
+                            val wrote = writeSampleIfMuxerReady(videoTrackIndex, buf, info, relPts)
+                            if (wrote) {
+                                lastMuxedPtsUs = relPts
+                                maxVideoPtsUs = relPts
+                                videoFramesMuxed++
+                                bytesWritten.addAndGet(info.size.toLong())
 
-                                val baseUs = videoBasePtsUs.get()
-                                val rawRelativeUs = (rawPtsUs - baseUs) - accumulatedVideoPauseUs.get()
-                                val normalizedPtsUs = rawRelativeUs.coerceAtLeast(
-                                    if (lastVideoPtsUs >= 0L) lastVideoPtsUs + 1L else 0L
-                                )
-
-                                bufferInfo.presentationTimeUs = normalizedPtsUs
-                                lastVideoPtsUs = normalizedPtsUs
-
-                                encodedData.position(bufferInfo.offset)
-                                encodedData.limit(bufferInfo.offset + bufferInfo.size)
-
-                                synchronized(muxerLock) {
-                                    if (muxerStarted) {
-                                        runCatching {
-                                            mediaMuxer?.writeSampleData(
-                                                videoTrackIndex,
-                                                encodedData,
-                                                bufferInfo
-                                            )
-                                            bytesWritten.addAndGet(bufferInfo.size.toLong())
-                                            videoFramesWritten++
-                                        }
-                                    }
-                                }
-
-                                val nowNs = System.nanoTime()
-                                if (fpsWindowStartNs == 0L) {
-                                    fpsWindowStartNs = nowNs
-                                    fpsWindowFrames = 1
-                                } else {
-                                    fpsWindowFrames++
-                                    val elapsedNs = nowNs - fpsWindowStartNs
-                                    if (elapsedNs >= 1_000_000_000L) {
-                                        val liveFps = ((fpsWindowFrames * 1_000_000_000.0) / elapsedNs.toDouble())
-                                            .roundToInt()
-                                            .coerceIn(1, 240)
-                                        measuredFps.set(liveFps)
-                                        fpsWindowStartNs = nowNs
-                                        fpsWindowFrames = 0
-                                    }
+                                windowFrames++
+                                windowBytes += info.size.toLong()
+                                val nowMs = SystemClock.elapsedRealtime()
+                                val elapsedWinMs = nowMs - windowStartMs
+                                if (elapsedWinMs >= 900L) {
+                                    val fps = ((windowFrames * 1000.0) / elapsedWinMs).roundToInt().coerceIn(0, 240)
+                                    val kbps = ((windowBytes * 8.0) / elapsedWinMs).roundToInt().coerceAtLeast(0)
+                                    measuredFpsAtomic.set(fps)
+                                    liveBitrateKbpsAtomic.set(kbps)
+                                    windowStartMs = nowMs
+                                    windowFrames = 0
+                                    windowBytes = 0L
                                 }
                             }
                         }
                     }
 
-                    codec.releaseOutputBuffer(outIndex, false)
+                    codec.releaseOutputBuffer(outIdx, false)
                     if (isEos) break
                 }
-            }
-        }
-    }
-
-    private fun captureAndFeedAudio() {
-        val codec = audioEncoder ?: return
-        val internal = internalAudioRecord
-        val mic = micAudioRecord
-        val primaryRecord = internal ?: mic ?: return
-        val isMixingDual = internal != null && mic != null
-
-        runCatching { primaryRecord.startRecording() }
-
-        val primaryBuf = ByteArray(AUDIO_CHUNK_BYTES)
-        val micSnapshot = ByteArray(AUDIO_CHUNK_BYTES)
-        val mixedBuf = ByteArray(AUDIO_CHUNK_BYTES)
-        var totalSamplesEncoded = 0L
-
-        while (isRunning.get()) {
-            val bytesRead = primaryRecord.read(primaryBuf, 0, AUDIO_CHUNK_BYTES)
-            if (bytesRead < 0) break
-            if (bytesRead == 0) {
-                runCatching { Thread.sleep(5) }
-                continue
-            }
-
-            if (isPaused.get()) {
-                audioLevelBits.set(0f.toRawBits())
-                continue
-            }
-
-            val sourceArray: ByteArray
-            if (isMixingDual) {
-                val micLen = readMicRing(micSnapshot, bytesRead)
-                if (micLen > 0) {
-                    mixPcm16WithHeadroom(primaryBuf, bytesRead, micSnapshot, micLen, mixedBuf, bytesRead)
-                    sourceArray = mixedBuf
-                } else {
-                    sourceArray = primaryBuf
-                }
-            } else {
-                sourceArray = primaryBuf
-            }
-
-            val level = computeRmsLevel(sourceArray, bytesRead)
-            audioLevelBits.set(level.toRawBits())
-
-            val inIndex = try {
-                codec.dequeueInputBuffer(AUDIO_DEQUEUE_TIMEOUT_US)
-            } catch (_: Exception) {
-                break
-            }
-
-            if (inIndex >= 0) {
-                val inputBuffer: ByteBuffer = codec.getInputBuffer(inIndex) ?: continue
-                inputBuffer.clear()
-                val writeLen = minOf(bytesRead, inputBuffer.capacity())
-                inputBuffer.put(sourceArray, 0, writeLen)
-
-                val ptsUs = (totalSamplesEncoded * 1_000_000L) / AUDIO_SAMPLE_RATE
-                val framesInChunk = writeLen / (AUDIO_CHANNEL_COUNT * 2)
-                totalSamplesEncoded += framesInChunk
-
-                codec.queueInputBuffer(inIndex, 0, writeLen, ptsUs, 0)
-            }
-        }
-
-        runCatching {
-            val inIndex = codec.dequeueInputBuffer(AUDIO_DEQUEUE_TIMEOUT_US)
-            if (inIndex >= 0) {
-                val eosPtsUs = (totalSamplesEncoded * 1_000_000L) / AUDIO_SAMPLE_RATE
-                codec.queueInputBuffer(inIndex, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            }
-        }
-    }
-
-    private fun drainAudioEncoder() {
-        val codec = audioEncoder ?: return
-        val bufferInfo = MediaCodec.BufferInfo()
-        var stopDeadlineMs = 0L
-
-        while (true) {
-            val outIndex = try {
-                codec.dequeueOutputBuffer(bufferInfo, AUDIO_DEQUEUE_TIMEOUT_US)
-            } catch (_: Exception) {
-                break
-            }
-
-            when {
-                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                else -> {
                     if (!isRunning.get()) {
-                        val now = System.currentTimeMillis()
-                        if (stopDeadlineMs == 0L) stopDeadlineMs = now + 800L
-                        if (now >= stopDeadlineMs) break
+                        // Continue draining until EOS or thread join timeout
                     }
                 }
-                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+            }
+        }
+    }
+
+    private fun feedAudioEncoder(codec: MediaCodec, pcm: ByteArray, length: Int) {
+        if (!isRunning.get() || isPaused.get() || awaitKeyFrameAfterResume.get()) return
+        var offset = 0
+        while (offset < length && isRunning.get()) {
+            val inIdx = runCatching { codec.dequeueInputBuffer(AUDIO_DEQUEUE_TIMEOUT_US) }.getOrDefault(-1)
+            if (inIdx < 0) break
+            val inBuf = codec.getInputBuffer(inIdx) ?: break
+            val chunk = minOf(inBuf.capacity(), length - offset)
+            inBuf.clear()
+            inBuf.put(pcm, offset, chunk)
+            val ptsUs = (audioSamplesMuxed * 1_000_000L) / StudioAudioCapture.SAMPLE_RATE
+            runCatching { codec.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0) }
+            offset += chunk
+        }
+    }
+
+    private fun signalAudioEos(codec: MediaCodec) {
+        runCatching {
+            val inIdx = codec.dequeueInputBuffer(50_000L)
+            if (inIdx >= 0) {
+                val ptsUs = (audioSamplesMuxed * 1_000_000L) / StudioAudioCapture.SAMPLE_RATE
+                codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            }
+        }
+    }
+
+    private fun runAudioDrainLoop(codec: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val outIdx = runCatching { codec.dequeueOutputBuffer(info, AUDIO_DEQUEUE_TIMEOUT_US) }.getOrDefault(-999)
+            if (outIdx == -999) break
+            when {
+                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     synchronized(muxerLock) {
-                        if (audioTrackIndex == -1 && !muxerStarted) {
+                        if (audioTrackIndex < 0) {
                             audioTrackIndex = mediaMuxer?.addTrack(codec.outputFormat) ?: -1
                             tryStartMuxerLocked()
                         }
                     }
                 }
-                outIndex >= 0 -> {
-                    val encodedData = codec.getOutputBuffer(outIndex)
-                    val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-
-                    if (!isConfig && encodedData != null && bufferInfo.size > 0 &&
-                        !isPaused.get() && muxerStarted && videoBasePtsUs.get() >= 0L
-                    ) {
-                        synchronized(muxerLock) {
-                            if (muxerStarted && audioTrackIndex >= 0) {
-                                audioMuxBasePtsUs.compareAndSet(-1L, bufferInfo.presentationTimeUs)
-                                val relativeAudioPts = (bufferInfo.presentationTimeUs - audioMuxBasePtsUs.get())
-                                    .coerceAtLeast(if (lastAudioPtsUs >= 0L) lastAudioPtsUs + 1L else 0L)
-                                bufferInfo.presentationTimeUs = relativeAudioPts
-                                lastAudioPtsUs = relativeAudioPts
-
-                                encodedData.position(bufferInfo.offset)
-                                encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                runCatching {
-                                    mediaMuxer?.writeSampleData(audioTrackIndex, encodedData, bufferInfo)
-                                    bytesWritten.addAndGet(bufferInfo.size.toLong())
-                                }
-                            }
+                outIdx >= 0 -> {
+                    val buf = codec.getOutputBuffer(outIdx)
+                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    if (!isConfig && buf != null && info.size > 0 && !isPaused.get() && !awaitKeyFrameAfterResume.get()) {
+                        val ptsUs = (audioSamplesMuxed * 1_000_000L) / StudioAudioCapture.SAMPLE_RATE
+                        if (writeSampleIfMuxerReady(audioTrackIndex, buf, info, ptsUs)) {
+                            audioSamplesMuxed += 1024L // Exact AAC-LC frame size (1024 samples @ 48 kHz)
+                            bytesWritten.addAndGet(info.size.toLong())
                         }
                     }
-
-                    codec.releaseOutputBuffer(outIndex, false)
+                    codec.releaseOutputBuffer(outIdx, false)
                     if (isEos) break
                 }
             }
@@ -1165,57 +617,36 @@ class ScreenRecordingEngine(
     private fun tryStartMuxerLocked() {
         if (muxerStarted) return
         val videoReady = videoTrackIndex >= 0
-        val audioSatisfied = !expectAudioTrack || audioTrackIndex >= 0
-        if (videoReady && audioSatisfied) {
-            mediaMuxer?.start()
-            muxerStarted = true
-            awaitKeyFrame.set(true)
-            requestVideoKeyFrame()
-            Log.i(TAG, "MediaMuxer started (videoTrack=$videoTrackIndex, audioTrack=$audioTrackIndex)")
+        val audioReady = !expectsAudioTrack || audioTrackIndex >= 0
+        if (videoReady && audioReady) {
+            runCatching {
+                mediaMuxer?.start()
+                muxerStarted = true
+            }.onFailure {
+                Log.e(TAG, "Failed to start MediaMuxer", it)
+                onError("Muxer failed to start")
+            }
         }
     }
 
-    private fun mixPcm16WithHeadroom(
-        a: ByteArray,
-        aLen: Int,
-        b: ByteArray,
-        bLen: Int,
-        out: ByteArray,
-        length: Int
-    ) {
-        var i = 0
-        val evenLen = length and 0x7FFFFFFE
-        while (i < evenLen) {
-            val sampleA = if (i + 1 < aLen) {
-                (a[i].toInt() and 0xFF) or (a[i + 1].toInt() shl 8)
-            } else 0
-            val sampleB = if (i + 1 < bLen) {
-                (b[i].toInt() and 0xFF) or (b[i + 1].toInt() shl 8)
-            } else 0
-
-            val mixed = (((sampleA * 85) + (sampleB * 85)) / 100)
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            out[i] = (mixed and 0xFF).toByte()
-            out[i + 1] = ((mixed shr 8) and 0xFF).toByte()
-            i += 2
+    private fun writeSampleIfMuxerReady(
+        trackIdx: Int,
+        buffer: ByteBuffer,
+        info: MediaCodec.BufferInfo,
+        ptsUs: Long
+    ): Boolean {
+        synchronized(muxerLock) {
+            if (!muxerStarted || trackIdx < 0) return false
+            val muxer = mediaMuxer ?: return false
+            val copyInfo = MediaCodec.BufferInfo().apply {
+                set(info.offset, info.size, ptsUs, info.flags)
+            }
+            buffer.position(info.offset)
+            buffer.limit(info.offset + info.size)
+            return runCatching {
+                muxer.writeSampleData(trackIdx, buffer, copyInfo)
+                true
+            }.getOrDefault(false)
         }
-    }
-
-    private fun computeRmsLevel(pcmBytes: ByteArray, length: Int): Float {
-        if (length < 4) return 0f
-        var sumSq = 0.0
-        var count = 0
-        var i = 0
-        val step = 16
-        while (i + 1 < length) {
-            val sample = ((pcmBytes[i].toInt() and 0xFF) or (pcmBytes[i + 1].toInt() shl 8))
-            val norm = sample / 32768.0
-            sumSq += norm * norm
-            count++
-            i += step
-        }
-        if (count == 0) return 0f
-        val rms = sqrt(sumSq / count).toFloat()
-        return (rms * 3.2f).coerceIn(0f, 1f)
     }
 }

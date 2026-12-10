@@ -5,7 +5,44 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+
+@Immutable
+data class StudioPalette(
+    val amoledBlack: Color = AmoledBlack,
+    val surfacePitch: Color = SurfacePitch,
+    val surfaceCard: Color = SurfaceCard,
+    val surfaceElevated: Color = SurfaceElevated,
+    val surfaceBright: Color = SurfaceBright,
+    val outlineSubtle: Color = OutlineSubtle,
+    val outlineHairline: Color = OutlineHairline,
+    val outlineHighlight: Color = OutlineHighlight,
+    val opticalWhite: Color = OpticalWhite,
+    val opticalWhiteContainer: Color = OpticalWhiteContainer,
+    val onOpticalWhite: Color = OnOpticalWhite,
+    val opticalCyan: Color = OpticalCyan,
+    val opticalCyanContainer: Color = OpticalCyanContainer,
+    val recordCrimson: Color = RecordCrimson,
+    val recordCrimsonContainer: Color = RecordCrimsonContainer,
+    val studioEmerald: Color = StudioEmerald,
+    val studioEmeraldContainer: Color = StudioEmeraldContainer,
+    val studioAmber: Color = StudioAmber,
+    val studioAmberContainer: Color = StudioAmberContainer
+)
+
+val LocalStudioPalette = staticCompositionLocalOf { StudioPalette() }
+
+object OpticRecThemeTokens {
+    val palette: StudioPalette
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalStudioPalette.current
+}
 
 private val OpticRecAmoledColorScheme = darkColorScheme(
     primary = OpticalWhite,
@@ -50,10 +87,12 @@ val OpticRecShapes = Shapes(
 fun OpticRecTheme(
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = OpticRecAmoledColorScheme,
-        typography = OpticRecTypography,
-        shapes = OpticRecShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalStudioPalette provides StudioPalette()) {
+        MaterialTheme(
+            colorScheme = OpticRecAmoledColorScheme,
+            typography = OpticRecTypography,
+            shapes = OpticRecShapes,
+            content = content
+        )
+    }
 }

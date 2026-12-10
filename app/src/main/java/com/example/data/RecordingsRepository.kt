@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
@@ -20,16 +22,23 @@ class RecordingsRepository(private val context: Context) {
 
     companion object {
         const val ALBUM_FOLDER = "OpticRec"
+        private const val THUMB_CACHE_MAX_KB = 20 * 1024 // Bounded 20 MB thumbnail cache
     }
 
     private data class MediaMeta(
         val durationMs: Long,
         val width: Int,
         val height: Int,
-        val fps: Int
+        val fps: Int,
+        val bitrateBps: Int,
+        val codecLabel: String
     )
 
-    private val thumbnailCache = object : LruCache<String, Bitmap>(24) {}
+    private val thumbnailCache = object : LruCache<String, Bitmap>(THUMB_CACHE_MAX_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
     private val metaCache = ConcurrentHashMap<String, MediaMeta>()
 
     suspend fun loadRecordings(): List<RecordedVideo> = withContext(Dispatchers.IO) {
@@ -74,10 +83,7 @@ class RecordingsRepository(private val context: Context) {
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
-                    val uri = ContentUris.withAppendedId(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    )
+                    val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                     val size = cursor.getLong(sizeCol)
                     if (size <= 0L) continue
 
@@ -90,20 +96,18 @@ class RecordingsRepository(private val context: Context) {
                     val cursorWidth = cursor.getInt(widthCol)
                     val cursorHeight = cursor.getInt(heightCol)
 
-                    val durationMs = if (cursorDuration > 0L) cursorDuration else cachedMeta.durationMs
-                    val width = if (cachedMeta.width > 0) cachedMeta.width else cursorWidth
-                    val height = if (cachedMeta.height > 0) cachedMeta.height else cursorHeight
-
                     recordings += RecordedVideo(
                         id = id,
                         uri = uri,
                         displayName = cursor.getString(nameCol) ?: "Recording.mp4",
-                        durationMs = durationMs,
+                        durationMs = if (cursorDuration > 0L) cursorDuration else cachedMeta.durationMs,
                         sizeBytes = size,
                         dateAddedSec = cursor.getLong(dateCol),
-                        width = width,
-                        height = height,
+                        width = if (cachedMeta.width > 0) cachedMeta.width else cursorWidth,
+                        height = if (cachedMeta.height > 0) cachedMeta.height else cursorHeight,
                         fps = cachedMeta.fps,
+                        bitrateBps = cachedMeta.bitrateBps,
+                        codecLabel = cachedMeta.codecLabel,
                         mimeType = cursor.getString(mimeCol) ?: "video/mp4",
                         isAudioOnly = false
                     )
@@ -146,35 +150,42 @@ class RecordingsRepository(private val context: Context) {
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
-                    val uri = ContentUris.withAppendedId(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    )
+                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                     val size = cursor.getLong(sizeCol)
                     if (size <= 0L) continue
 
-                    val cursorDuration = cursor.getLong(durCol)
-                    val durationMs = if (cursorDuration > 0L) {
-                        cursorDuration
+                    val displayName = cursor.getString(nameCol) ?: "Audio.m4a"
+                    val mime = cursor.getString(mimeCol) ?: if (displayName.endsWith(".wav", ignoreCase = true)) {
+                        "audio/x-wav"
                     } else {
-                        val cacheKey = "a:$id:$size"
-                        (metaCache[cacheKey] ?: extractMetaFromUri(uri, isAudioOnly = true).also {
+                        "audio/mp4"
+                    }
+                    val isWav = mime.contains("wav", ignoreCase = true) ||
+                        displayName.endsWith(".wav", ignoreCase = true)
+
+                    val cursorDuration = cursor.getLong(durCol)
+                    val cacheKey = "a:$id:$size"
+                    val meta = if (cursorDuration > 0L && isWav) {
+                        MediaMeta(cursorDuration, 0, 0, 0, 1_536_000, "WAV PCM")
+                    } else {
+                        metaCache[cacheKey] ?: extractMetaFromUri(uri, isAudioOnly = true).also {
                             metaCache[cacheKey] = it
-                        }).durationMs
+                        }
                     }
 
-                    // Offset audio IDs by high bit so LazyColumn keys never collide with Video MediaStore IDs
                     recordings += RecordedVideo(
                         id = id or (1L shl 52),
                         uri = uri,
-                        displayName = cursor.getString(nameCol) ?: "Audio.m4a",
-                        durationMs = durationMs,
+                        displayName = displayName,
+                        durationMs = if (cursorDuration > 0L) cursorDuration else meta.durationMs,
                         sizeBytes = size,
                         dateAddedSec = cursor.getLong(dateCol),
                         width = 0,
                         height = 0,
                         fps = 0,
-                        mimeType = cursor.getString(mimeCol) ?: "audio/mp4",
+                        bitrateBps = meta.bitrateBps,
+                        codecLabel = if (isWav) "WAV 48kHz" else "M4A AAC",
+                        mimeType = mime,
                         isAudioOnly = true
                     )
                 }
@@ -187,45 +198,60 @@ class RecordingsRepository(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            readRetrieverMeta(retriever, isAudioOnly)
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            if (isAudioOnly) {
+                MediaMeta(dur, 0, 0, 0, bitrate, "M4A AAC")
+            } else {
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val (w, h) = if (rot == 90 || rot == 270) rawH to rawW else rawW to rawH
+                val fps = computeTrueFps(retriever, dur)
+                val codecLabel = probeVideoCodecLabel(uri)
+                MediaMeta(dur, w, h, fps, bitrate, codecLabel)
+            }
         } catch (_: Exception) {
-            MediaMeta(0L, 0, 0, 0)
+            MediaMeta(0L, 0, 0, 0, 0, "")
         } finally {
             runCatching { retriever.release() }
         }
     }
 
-    private fun readRetrieverMeta(retriever: MediaMetadataRetriever, isAudioOnly: Boolean): MediaMeta {
-        val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            ?.toLongOrNull() ?: 0L
-        if (isAudioOnly) {
-            return MediaMeta(durationMs = dur, width = 0, height = 0, fps = 0)
+    private fun probeVideoCodecLabel(uri: Uri): String {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    return when (mime) {
+                        MediaFormat.MIMETYPE_VIDEO_AV1 -> "AV1"
+                        MediaFormat.MIMETYPE_VIDEO_HEVC -> "HEVC"
+                        MediaFormat.MIMETYPE_VIDEO_AVC -> "H.264"
+                        else -> ""
+                    }
+                }
+            }
+            ""
+        } catch (_: Exception) {
+            ""
+        } finally {
+            runCatching { extractor.release() }
         }
-        val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-            ?.toIntOrNull() ?: 0
-        val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-            ?.toIntOrNull() ?: 0
-        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-            ?.toIntOrNull() ?: 0
-        val (w, h) = if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
-
-        val measuredFps = computeTrueFps(retriever, dur)
-        return MediaMeta(durationMs = dur, width = w, height = h, fps = measuredFps)
     }
 
     private fun computeTrueFps(retriever: MediaMetadataRetriever, durationMs: Long): Int {
         if (durationMs >= 300L) {
-            val frameCount = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT
-            )?.toLongOrNull()
+            val frameCount = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()
             if (frameCount != null && frameCount > 0L) {
                 val avgFps = (frameCount * 1000.0 / durationMs.toDouble()).roundToInt()
                 if (avgFps in 1..240) return avgFps
             }
         }
-        val captureRate = retriever.extractMetadata(
-            MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
-        )?.toDoubleOrNull()?.roundToInt()
+        val captureRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+            ?.toDoubleOrNull()?.roundToInt()
         if (captureRate != null && captureRate in 1..240) return captureRate
         return 0
     }
@@ -235,7 +261,6 @@ class RecordingsRepository(private val context: Context) {
         thumbnailCache.get(key)?.let { return@withContext it }
 
         val bitmap: Bitmap? = runCatching {
-            // Crisp 720x405 preview tailored for 480 DPI (xxxhdpi) One UI 7 full-width cards
             context.contentResolver.loadThumbnail(uri, Size(720, 405), null)
         }.getOrNull()
 
@@ -255,13 +280,26 @@ class RecordingsRepository(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    suspend fun deleteRecordingsBatch(videos: List<RecordedVideo>): Int = withContext(Dispatchers.IO) {
+        var deleted = 0
+        for (video in videos) {
+            if (deleteRecording(video)) deleted++
+        }
+        deleted
+    }
+
     suspend fun renameRecording(video: RecordedVideo, newBaseName: String): Boolean =
         withContext(Dispatchers.IO) {
-            val ext = if (video.isAudioOnly) ".m4a" else ".mp4"
+            val ext = when {
+                video.isLosslessWav -> ".wav"
+                video.isAudioOnly -> ".m4a"
+                else -> ".mp4"
+            }
             val sanitized = newBaseName.trim()
                 .replace(Regex("[^A-Za-z0-9._\\- ]"), "")
-                .removeSuffix(".mp4")
-                .removeSuffix(".m4a")
+                .removeSuffix(".mp4").removeSuffix(".MP4")
+                .removeSuffix(".m4a").removeSuffix(".M4A")
+                .removeSuffix(".wav").removeSuffix(".WAV")
                 .ifBlank { return@withContext false }
             val finalName = "$sanitized$ext"
 

@@ -11,16 +11,16 @@
 
     <!-- Capture Mode -->
     <string name="mode_screen">Screen</string>
-    <string name="mode_audio_only">Audio Only</string>
+    <string name="mode_audio_only">Audio Studio</string>
     <string name="label_capture_mode">Capture Mode</string>
-    <string name="label_audio_format">Studio Format</string>
+    <string name="label_audio_format">Audio Mastering</string>
 
     <!-- Capture Screen -->
     <string name="status_ready">READY</string>
     <string name="status_recording">RECORDING</string>
     <string name="status_paused">PAUSED</string>
     <string name="status_finalizing">SAVING MP4…</string>
-    <string name="status_finalizing_audio">SAVING M4A…</string>
+    <string name="status_finalizing_audio">SAVING AUDIO…</string>
     <string name="status_countdown">STARTING IN</string>
 
     <string name="action_start_recording">Start Recording</string>
@@ -42,6 +42,12 @@
     <string name="label_orientation">Orientation</string>
     <string name="label_encoder">Video Codec</string>
     <string name="label_quality">Bitrate Quality</string>
+    <string name="label_pacing_engine">Frame Pacing Engine</string>
+    <string name="label_gpu_clarity">GLES 3.0 Text Clarity</string>
+    <string name="desc_gpu_clarity">Subtle 5-tap GPU unsharp filter for razor-sharp 480 DPI text</string>
+    <string name="label_audio_mixer">Studio Gain Mixer</string>
+    <string name="label_internal_gain">Internal Audio Gain</string>
+    <string name="label_mic_gain">Microphone Gain</string>
     <string name="label_countdown">Countdown</string>
     <string name="label_auto_minimize">Auto-minimize on start</string>
     <string name="desc_auto_minimize">Switch to home screen when recording starts</string>
@@ -52,17 +58,19 @@
     <string name="notif_channel_desc">Live status and controls during active recording</string>
     <string name="notif_title_recording">OpticRec · Recording</string>
     <string name="notif_title_paused">OpticRec · Paused</string>
-    <string name="notif_title_audio_recording">OpticRec · Audio</string>
+    <string name="notif_title_audio_recording">OpticRec · Audio Studio</string>
     <string name="notif_title_audio_paused">OpticRec · Audio Paused</string>
     <string name="notif_action_pause">Pause</string>
     <string name="notif_action_resume">Resume</string>
     <string name="notif_action_stop">Stop</string>
 
-    <!-- Library -->
+    <!-- Library & Clip Studio -->
     <string name="library_title">Recordings</string>
     <string name="library_empty_title">No captures yet</string>
-    <string name="library_empty_subtitle">Screen videos save to Movies/OpticRec and audio-only clips save to Music/OpticRec.</string>
+    <string name="library_empty_subtitle">Screen videos save to Movies/OpticRec and studio audio clips save to Music/OpticRec.</string>
     <string name="library_start_cta">Start Recording</string>
+    <string name="library_search_hint">Search recordings…</string>
+    <string name="library_no_search_results">No matching recordings</string>
     <string name="filter_all">All</string>
     <string name="filter_videos">Video</string>
     <string name="filter_audio">Audio</string>
@@ -70,10 +78,18 @@
     <string name="action_share">Share</string>
     <string name="action_rename">Rename</string>
     <string name="action_delete">Delete</string>
+    <string name="action_trim">Trim Losslessly</string>
+    <string name="action_extract_audio">Extract M4A Audio</string>
+    <string name="action_select">Select</string>
     <string name="action_open_external">Open in Gallery</string>
     <string name="action_open_external_audio">Open in Audio Player</string>
     <string name="action_rewind">Rewind 5 seconds</string>
     <string name="action_forward">Forward 5 seconds</string>
+    <string name="action_mute_toggle">Toggle Mute</string>
+    <string name="action_loop_toggle">Toggle Loop</string>
+    <string name="trim_sheet_title">Lossless Clip Trimmer</string>
+    <string name="trim_sheet_subtitle">Zero re-encoding · Instant hardware stream copy</string>
+    <string name="trim_save_cta">Save Trimmed Copy</string>
     <string name="dialog_delete_title">Delete recording?</string>
     <string name="dialog_delete_message">This video will be permanently removed from your device.</string>
     <string name="dialog_delete_audio_message">This audio recording will be permanently removed from your device.</string>
@@ -87,7 +103,7 @@
     <!-- Permissions & Errors -->
     <string name="error_capture_cancelled">Capture permission was not granted.</string>
     <string name="error_audio_permission_needed">Audio permission denied. Recording in Silent mode.</string>
-    <string name="error_audio_only_permission_needed">Audio permission is required for Audio-Only capture.</string>
+    <string name="error_audio_only_permission_needed">Audio permission is required for Audio Studio capture.</string>
     <string name="error_low_storage">Low device storage. Free up space before recording.</string>
     <string name="msg_recording_saved">Saved to Movies/OpticRec</string>
     <string name="msg_audio_saved">Saved to Music/OpticRec</string>

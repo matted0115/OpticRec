@@ -42,30 +42,28 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.model.FramePacingMode
 import com.example.model.HardwareProfile
+import com.example.model.RecordingSettings
 import com.example.model.ResolvedEncoderConfig
-import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticalWhite
-import com.example.ui.theme.OutlineHairline
-import com.example.ui.theme.OutlineSubtle
-import com.example.ui.theme.StudioAmber
-import com.example.ui.theme.StudioEmerald
-import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.OpticRecThemeTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HardwareSpecsSheet(
     profile: HardwareProfile,
     resolved: ResolvedEncoderConfig,
+    settings: RecordingSettings,
     onOpenBatterySettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val palette = OpticRecThemeTokens.palette
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AmoledBlack,
+        containerColor = palette.amoledBlack,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
@@ -98,8 +96,8 @@ fun HardwareSpecsSheet(
                 }
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.35f))
+                    color = palette.studioEmeraldContainer,
+                    border = BorderStroke(1.dp, palette.studioEmerald.copy(alpha = 0.4f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -108,84 +106,115 @@ fun HardwareSpecsSheet(
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = StudioEmerald,
+                            tint = palette.studioEmerald,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (resolved.isHardwareAccelerated) "HW GPU" else "ACTIVE",
+                            text = if (resolved.isHardwareAccelerated) "HW VPU" else "ACTIVE",
                             style = MaterialTheme.typography.labelSmall,
-                            color = StudioEmerald
+                            color = palette.studioEmerald
                         )
                     }
                 }
             }
 
+            // Hardware Codec Capability Strip (AV1 / H.265 / H.264)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CodecCapabilityPill(
+                    name = "H.264 HW",
+                    supported = profile.supportsAvcHw,
+                    modifier = Modifier.weight(1f)
+                )
+                CodecCapabilityPill(
+                    name = "H.265 HW",
+                    supported = profile.supportsHevcHw,
+                    modifier = Modifier.weight(1f)
+                )
+                CodecCapabilityPill(
+                    name = "AV1 HW",
+                    supported = profile.supportsAv1Hw,
+                    highlightCyan = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHairline)
+                color = palette.surfaceCard,
+                border = BorderStroke(1.dp, palette.outlineHairline)
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     SpecRow(
                         icon = Icons.Rounded.Smartphone,
-                        label = "Phone Display",
+                        label = "Display Panel",
                         value = "${profile.nativeWidth} × ${profile.nativeHeight}",
-                        detail = "${profile.densityDpi} DPI · Active ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz)"
+                        detail = "${profile.densityDpi} DPI${if (profile.is480DpiClass) " (480 DPI Class)" else ""} · ${profile.currentRefreshRateHz} Hz (Max ${profile.maxRefreshRateHz} Hz)"
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
+
                     val isExactNative =
                         (resolved.width == profile.nativeWidth && resolved.height == profile.nativeHeight) ||
-                        (resolved.width == profile.nativeHeight && resolved.height == profile.nativeWidth)
+                            (resolved.width == profile.nativeHeight && resolved.height == profile.nativeWidth)
+                    val pipelineDesc = when {
+                        settings.framePacingMode == FramePacingMode.CFR_SYNC_LOCK && settings.gpuSharpnessBoost ->
+                            "GLES 3.0 CFR Sync Lock + 5-Tap Text Clarity · BT.709"
+                        settings.framePacingMode == FramePacingMode.CFR_SYNC_LOCK ->
+                            "GLES 3.0 Constant-Frame-Rate Sync Lock · BT.709"
+                        settings.gpuSharpnessBoost ->
+                            "GLES 3.0 5-Tap Text Clarity Shader · BT.709"
+                        resolved.rotationDegrees == 90 ->
+                            "1:1 Native via Event-Driven 90° GLES 3.0 (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709"
+                        isExactNative ->
+                            "1:1 Original Native · Direct Zero-Copy Surface · BT.709"
+                        else ->
+                            "Aspect-Locked Output · Direct Zero-Copy Surface · BT.709"
+                    }
+
                     SpecRow(
                         icon = Icons.Rounded.DeveloperBoard,
-                        label = "Capture Output",
+                        label = "Capture Pipeline",
                         value = "${resolved.width} × ${resolved.height}",
-                        detail = when {
-                            isExactNative && resolved.rotationDegrees == 90 ->
-                                "1:1 Original Native via Event-Driven 90° HW (${resolved.encoderWidth}×${resolved.encoderHeight}) · BT.709"
-                            isExactNative ->
-                                "1:1 Original Native · Direct Zero-Copy Surface · BT.709"
-                            resolved.isDownscaledByHardwareLimit ->
-                                "Hardware VPU ceiling is ${resolved.maxSupportedWidth}×${resolved.maxSupportedHeight}; exact aspect ratio preserved"
-                            else ->
-                                "Scaled Output · Direct Zero-Copy Surface · BT.709"
-                        }
+                        detail = pipelineDesc
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
+
                     SpecRow(
                         icon = Icons.Rounded.HighQuality,
                         label = "Active Video Encoder",
                         value = resolved.codecDisplayLabel,
                         detail = resolved.codecName.ifBlank { resolved.mimeType }
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
+
                     SpecRow(
                         icon = Icons.Rounded.Speed,
                         label = "Frame Rate & Bitrate",
                         value = "${resolved.fps} FPS · ${Formatters.formatBitrateMbps(resolved.bitrateBps)}",
-                        detail = "${if (resolved.isDirectZeroCopy) "Direct Surface (0% GPU)" else "Event-Driven 90° GPU"} · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
+                        detail = "${settings.framePacingMode.label} · ${if (resolved.supportsVbr) "VBR Master" else "CBR"}"
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
+
                     SpecRow(
                         icon = Icons.Rounded.Memory,
-                        label = "Target Platform",
+                        label = "Target Architecture",
                         value = "ARM64-V8A · API 35+",
-                        detail = "${profile.androidVersionLabel} · ${profile.densityDpi} DPI",
-                        valueColor = if (profile.isArm64V8a) StudioEmerald else MaterialTheme.colorScheme.onSurface
+                        detail = "${profile.androidVersionLabel} · ${profile.cpuAbi}",
+                        valueColor = if (profile.isArm64V8a) palette.studioEmerald else MaterialTheme.colorScheme.onSurface
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
+
                     SpecRow(
                         icon = Icons.Rounded.GraphicEq,
-                        label = "Audio Engine",
-                        value = "AAC-LC 48 kHz · 320 kbps",
-                        detail = if (profile.supportsInternalAudio) {
-                            "Stereo Internal AudioPlaybackCapture + Dual-Thread Mic Mixer"
-                        } else {
-                            "Requires Android 10+ for internal audio"
-                        }
+                        label = "Studio Audio Engine",
+                        value = "${settings.effectiveAudioQuality.label} · 48 kHz",
+                        detail = "Non-Blocking AudioPlaybackCapture · Mono-Safe Mic Mixer · Tanh Soft Limiter"
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -195,21 +224,22 @@ fun HardwareSpecsSheet(
                             label = "Battery Protection",
                             value = if (profile.isBatteryUnrestricted) "Unrestricted" else "Restricted",
                             detail = if (profile.isBatteryUnrestricted) {
-                                "Background capture exempt from battery sleep"
+                                "Foreground capture exempt from background sleep"
                             } else {
-                                "Set Battery to Unrestricted in App Info for long recordings"
+                                "Set Battery to Unrestricted in App Info for long sessions"
                             },
-                            valueColor = if (profile.isBatteryUnrestricted) StudioEmerald else StudioAmber,
+                            valueColor = if (profile.isBatteryUnrestricted) palette.studioEmerald else palette.studioAmber,
                             modifier = Modifier.weight(1f)
                         )
                         if (!profile.isBatteryUnrestricted) {
                             TextButton(onClick = onOpenBatterySettings) {
-                                Text(text = "Fix", color = OpticalWhite)
+                                Text(text = "Fix", color = palette.opticalWhite)
                             }
                         }
                     }
+
                     if (profile.freeStorageBytes > 0L) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = OutlineSubtle)
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = palette.outlineSubtle)
                         SpecRow(
                             icon = Icons.Rounded.Storage,
                             label = "Available Storage",
@@ -219,6 +249,49 @@ fun HardwareSpecsSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CodecCapabilityPill(
+    name: String,
+    supported: Boolean,
+    highlightCyan: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val palette = OpticRecThemeTokens.palette
+    val accent = when {
+        !supported -> MaterialTheme.colorScheme.onSurfaceVariant
+        highlightCyan -> palette.opticalCyan
+        else -> palette.studioEmerald
+    }
+    val bg = when {
+        !supported -> palette.surfacePitch
+        highlightCyan -> palette.opticalCyanContainer
+        else -> palette.studioEmeraldContainer
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(1.dp, if (supported) accent.copy(alpha = 0.45f) else palette.outlineHairline),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
+            )
+            Text(
+                text = if (supported) "Ready" else "N/A",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent.copy(alpha = 0.8f)
+            )
         }
     }
 }

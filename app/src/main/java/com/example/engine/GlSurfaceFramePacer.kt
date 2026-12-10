@@ -28,19 +28,15 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 /**
- * Event-driven, zero-lag OpenGL ES 2.0 + EGL14 Surface Rotator.
+ * Hardware-accelerated OpenGL ES 3.0 (with automatic ES 2.0 fallback) GPU Frame Compositor.
  *
- * Used ONLY when a portrait display is captured onto a landscape-oriented hardware VPU
- * (rotationDegrees == 90 + MP4 orientationHint=90) to unlock 1:1 native resolution without
- * downscaling. Direct 0° recordings bypass this class entirely and feed VirtualDisplay
- * straight into MediaCodec.createInputSurface() with 0% GPU overhead.
+ * Powers three studio capabilities with zero CPU busy-spinning:
+ * 1. Event-driven 90° Hardware Rotation (unlocks 1:1 native portrait capture on landscape VPUs).
+ * 2. CFR Sync Lock (`enforceConstantFrameRate`): paces frames at strict `1_000_000_000L / targetFps`
+ *    intervals so desktop video editors (Premiere, DaVinci, Final Cut) never drift A/V sync.
+ * 3. GPU Text Clarity (`enableSharpnessBoost`): subtle 5-tap unsharp mask shader tuned for 480 DPI OLED UIs.
  *
- * Event-driven zero-lag design:
- * - Sleeps cleanly on a Condition until SurfaceFlinger actually delivers a new frame
- *   (or a lightweight idle keepalive interval elapses) — ZERO spin-loops, ZERO redundant
- *   static-screen GPU flooding, ZERO device screen lag or freezes.
- * - Uses GL_NEAREST on 1:1 pixel matches so UI text and icons remain 100% razor-sharp.
- * - Preserves exact monotonic, pause-compensated frame timestamps.
+ * Uses a single unified monotonic clock (`SystemClock.elapsedRealtimeNanos()`) throughout.
  */
 internal class GlSurfaceFramePacer(
     private val codecInputSurface: Surface,
@@ -49,12 +45,15 @@ internal class GlSurfaceFramePacer(
     private val encoderWidth: Int,
     private val encoderHeight: Int,
     private val targetFps: Int,
-    private val rotationDegrees: Int
+    private val rotationDegrees: Int,
+    private val enforceConstantFrameRate: Boolean = false,
+    private val enableSharpnessBoost: Boolean = false
 ) {
     companion object {
-        private const val TAG = "OpticRecGlRotator"
+        private const val TAG = "OpticRecGlCompositor"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
-        private const val FIRST_FRAME_WAIT_MS = 500L
+        private const val EGL_OPENGL_ES3_BIT = 0x0040
+        private const val FIRST_FRAME_WAIT_MS = 450L
 
         private const val VERTEX_SHADER = """
             attribute vec4 aPosition;
@@ -67,17 +66,36 @@ internal class GlSurfaceFramePacer(
             }
         """
 
-        private const val FRAGMENT_SHADER = """
+        private const val FRAGMENT_SHADER_PASSTHROUGH = """
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             varying vec2 vTexCoord;
-            uniform samplerExternalOES uTexture;
+            uniform samplerExternalOES sTexture;
             void main() {
-                gl_FragColor = texture2D(uTexture, vTexCoord);
+                gl_FragColor = texture2D(sTexture, vTexCoord);
             }
         """
 
-        private val FULL_QUAD_POSITIONS = floatArrayOf(
+        // Subtle 5-tap GPU unsharp mask (strength = 0.28) keeps 480 DPI text crisp without haloing
+        private const val FRAGMENT_SHADER_SHARP = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vTexCoord;
+            uniform samplerExternalOES sTexture;
+            uniform vec2 uTexelSize;
+            void main() {
+                vec4 c = texture2D(sTexture, vTexCoord);
+                vec4 n = texture2D(sTexture, vTexCoord + vec2(0.0, uTexelSize.y));
+                vec4 s = texture2D(sTexture, vTexCoord - vec2(0.0, uTexelSize.y));
+                vec4 e = texture2D(sTexture, vTexCoord + vec2(uTexelSize.x, 0.0));
+                vec4 w = texture2D(sTexture, vTexCoord - vec2(uTexelSize.x, 0.0));
+                vec4 blur = (n + s + e + w) * 0.25;
+                vec3 sharp = clamp(c.rgb + (c.rgb - blur.rgb) * 0.28, 0.0, 1.0);
+                gl_FragColor = vec4(sharp, c.a);
+            }
+        """
+
+        private val FULL_QUAD = floatArrayOf(
             -1f, -1f,
             1f, -1f,
             -1f, 1f,
@@ -91,475 +109,450 @@ internal class GlSurfaceFramePacer(
             1f, 1f
         )
 
-        // 90° CCW GPU rotation so MP4 orientationHint=90 displays upright portrait 1:1
-        private val TEX_COORDS_90_CCW = floatArrayOf(
-            0f, 1f,
-            0f, 0f,
+        // Rotates portrait input 90° CCW into landscape encoder buffer; MP4 orientationHint=90 restores upright playback
+        private val TEX_COORDS_90 = floatArrayOf(
+            1f, 0f,
             1f, 1f,
-            1f, 0f
+            0f, 0f,
+            0f, 1f
         )
     }
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val frameLock = ReentrantLock()
+    private val frameSignal = frameLock.newCondition()
+    private var frameAvailable = false
 
-    private val signalLock = ReentrantLock()
-    private val frameSignal = signalLock.newCondition()
-    @Volatile private var hasPendingFrame = false
-    @Volatile private var firstFrameReceived = false
-
-    private var pacerThread: Thread? = null
     private var callbackThread: HandlerThread? = null
+    private var renderThread: Thread? = null
 
     @Volatile
     private var virtualDisplaySurface: Surface? = null
 
-    private val isExactPixelMatch: Boolean
-        get() = if (rotationDegrees == 90 || rotationDegrees == 270) {
-            captureWidth == encoderHeight && captureHeight == encoderWidth
-        } else {
-            captureWidth == encoderWidth && captureHeight == encoderHeight
-        }
+    @Volatile
+    var isGlEs3Active: Boolean = false
+        private set
 
-    @Throws(Exception::class)
     fun start(): Surface {
-        if (!running.compareAndSet(false, true)) {
-            return virtualDisplaySurface
-                ?: throw IllegalStateException("GlSurfaceFramePacer already started without surface")
-        }
+        check(running.compareAndSet(false, true)) { "GlSurfaceFramePacer already started" }
 
         val readyLatch = CountDownLatch(1)
         val initError = AtomicReference<Throwable?>(null)
 
-        pacerThread = thread(name = "OpticRec-GlRotator") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+        val cbThread = HandlerThread("OpticRec-GlFrameCb", Process.THREAD_PRIORITY_DISPLAY).apply {
+            start()
+        }
+        callbackThread = cbThread
+        val cbHandler = Handler(cbThread.looper)
+
+        renderThread = thread(name = "OpticRec-GlCompositor") {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
             var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
             var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
             var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-            var program = 0
-            var oesTextureId = 0
             var surfaceTexture: SurfaceTexture? = null
-            var vdSurface: Surface? = null
-            var cbThread: HandlerThread? = null
+            var inputSurface: Surface? = null
+            var textureId = 0
+            var programId = 0
 
             try {
-                eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-                if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
-                    throw IllegalStateException("eglGetDisplay failed")
-                }
-                val version = IntArray(2)
-                if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
-                    throw IllegalStateException("eglInitialize failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
-                }
+                val eglState = initEgl(codecInputSurface)
+                eglDisplay = eglState.first
+                eglContext = eglState.second
+                eglSurface = eglState.third
 
-                val eglConfig = chooseRecordableConfig(eglDisplay)
-                    ?: throw IllegalStateException("No compatible EGLConfig found")
+                val useNearest =
+                    (captureWidth == encoderWidth && captureHeight == encoderHeight) ||
+                        (captureWidth == encoderHeight && captureHeight == encoderWidth)
+                textureId = createExternalOesTexture(useNearest = useNearest && !enableSharpnessBoost)
 
-                val contextAttribs = intArrayOf(
-                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
-                    EGL14.EGL_NONE
-                )
-                eglContext = EGL14.eglCreateContext(
-                    eglDisplay,
-                    eglConfig,
-                    EGL14.EGL_NO_CONTEXT,
-                    contextAttribs,
-                    0
-                )
-                if (eglContext == EGL14.EGL_NO_CONTEXT) {
-                    throw IllegalStateException("eglCreateContext failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
-                }
+                val fragSrc = if (enableSharpnessBoost) FRAGMENT_SHADER_SHARP else FRAGMENT_SHADER_PASSTHROUGH
+                programId = buildProgram(VERTEX_SHADER, fragSrc)
 
-                val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-                eglSurface = EGL14.eglCreateWindowSurface(
-                    eglDisplay,
-                    eglConfig,
-                    codecInputSurface,
-                    surfaceAttribs,
-                    0
-                )
-                if (eglSurface == EGL14.EGL_NO_SURFACE) {
-                    throw IllegalStateException("eglCreateWindowSurface failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
-                }
-
-                if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                    throw IllegalStateException("eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
-                }
-                EGL14.eglSwapInterval(eglDisplay, 0)
-
-                program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
-                val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
-                val texLoc = GLES20.glGetAttribLocation(program, "aTexCoord")
-                val matrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
-                val samplerLoc = GLES20.glGetUniformLocation(program, "uTexture")
-
-                oesTextureId = createExternalTexture(useNearest = isExactPixelMatch)
-
-                val posBuf = createFloatBuffer(FULL_QUAD_POSITIONS)
-                val texBuf = createFloatBuffer(
-                    if (rotationDegrees == 90) TEX_COORDS_90_CCW else TEX_COORDS_0
-                )
-                val texMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
-
-                cbThread = HandlerThread("OpticRec-FrameNotify", Process.THREAD_PRIORITY_DEFAULT).apply {
-                    start()
-                }
-                callbackThread = cbThread
-                val cbHandler = Handler(cbThread.looper)
-
-                val st = SurfaceTexture(oesTextureId).apply {
+                val st = SurfaceTexture(textureId).apply {
                     setDefaultBufferSize(captureWidth, captureHeight)
                     setOnFrameAvailableListener({
-                        signalLock.withLock {
-                            hasPendingFrame = true
-                            firstFrameReceived = true
+                        frameLock.withLock {
+                            frameAvailable = true
                             frameSignal.signalAll()
                         }
                     }, cbHandler)
                 }
                 surfaceTexture = st
-                vdSurface = Surface(st)
-                virtualDisplaySurface = vdSurface
-
+                val surf = Surface(st)
+                inputSurface = surf
+                virtualDisplaySurface = surf
                 readyLatch.countDown()
 
-                runEventDrivenLoop(
+                runRenderLoop(
                     eglDisplay = eglDisplay,
                     eglSurface = eglSurface,
                     surfaceTexture = st,
-                    program = program,
-                    oesTextureId = oesTextureId,
-                    posLoc = posLoc,
-                    texLoc = texLoc,
-                    matrixLoc = matrixLoc,
-                    samplerLoc = samplerLoc,
-                    posBuf = posBuf,
-                    texBuf = texBuf,
-                    texMatrix = texMatrix
+                    textureId = textureId,
+                    programId = programId
                 )
             } catch (t: Throwable) {
-                Log.e(TAG, "GL surface rotator error", t)
+                Log.e(TAG, "GL compositor error", t)
                 initError.set(t)
                 readyLatch.countDown()
             } finally {
-                running.set(false)
-                virtualDisplaySurface = null
-                runCatching { vdSurface?.release() }
-                runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
+                runCatching { inputSurface?.release() }
                 runCatching { surfaceTexture?.release() }
-                runCatching { cbThread?.quitSafely() }
-                callbackThread = null
-
-                if (oesTextureId != 0) {
-                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0) }
-                }
-                if (program != 0) {
-                    runCatching { GLES20.glDeleteProgram(program) }
-                }
-                if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                    runCatching {
-                        EGL14.eglMakeCurrent(
-                            eglDisplay,
-                            EGL14.EGL_NO_SURFACE,
-                            EGL14.EGL_NO_SURFACE,
-                            EGL14.EGL_NO_CONTEXT
-                        )
-                    }
-                    if (eglSurface != EGL14.EGL_NO_SURFACE) {
-                        runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
-                    }
-                    if (eglContext != EGL14.EGL_NO_CONTEXT) {
-                        runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
-                    }
-                    runCatching { EGL14.eglTerminate(eglDisplay) }
-                }
+                if (programId != 0) runCatching { GLES20.glDeleteProgram(programId) }
+                if (textureId != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
+                releaseEgl(eglDisplay, eglContext, eglSurface)
+                virtualDisplaySurface = null
             }
         }
 
-        val ready = readyLatch.await(2500L, TimeUnit.MILLISECONDS)
-        val err = initError.get()
-        if (!ready || err != null) {
-            stop()
-            throw (err ?: IllegalStateException("Timed out initializing GL surface rotator"))
+        if (!readyLatch.await(3_000L, TimeUnit.MILLISECONDS)) {
+            stopAndRelease()
+            throw IllegalStateException("Timed out initializing GLES compositor")
         }
-
-        return virtualDisplaySurface
-            ?: throw IllegalStateException("VirtualDisplay surface unavailable after GL init")
+        initError.get()?.let { err ->
+            stopAndRelease()
+            throw IllegalStateException("GLES compositor failed: ${err.message}", err)
+        }
+        return virtualDisplaySurface ?: throw IllegalStateException("GLES input surface missing")
     }
 
     fun setPaused(isPaused: Boolean) {
         paused.set(isPaused)
-        signalLock.withLock {
-            frameSignal.signalAll()
-        }
+        frameLock.withLock { frameSignal.signalAll() }
     }
 
-    fun stop() {
+    fun stopAndRelease() {
         running.set(false)
-        signalLock.withLock {
-            frameSignal.signalAll()
-        }
-        pacerThread?.let { thread ->
-            runCatching { thread.join(1500L) }
-        }
-        pacerThread = null
+        paused.set(false)
+        frameLock.withLock { frameSignal.signalAll() }
+        runCatching { renderThread?.join(2_000L) }
+        renderThread = null
+        runCatching { callbackThread?.quitSafely() }
+        callbackThread = null
     }
 
-    private fun runEventDrivenLoop(
+    private fun runRenderLoop(
         eglDisplay: EGLDisplay,
         eglSurface: EGLSurface,
         surfaceTexture: SurfaceTexture,
-        program: Int,
-        oesTextureId: Int,
-        posLoc: Int,
-        texLoc: Int,
-        matrixLoc: Int,
-        samplerLoc: Int,
-        posBuf: FloatBuffer,
-        texBuf: FloatBuffer,
-        texMatrix: FloatArray
+        textureId: Int,
+        programId: Int
     ) {
-        val safeFps = targetFps.coerceIn(30, 120)
-        val frameIntervalNs = 1_000_000_000L / safeFps
-
-        // Wait cleanly for first frame from VirtualDisplay
-        val firstDeadlineNs = SystemClock.elapsedRealtimeNanos() + FIRST_FRAME_WAIT_MS * 1_000_000L
-        signalLock.withLock {
-            while (running.get() && !firstFrameReceived) {
-                val waitNs = firstDeadlineNs - SystemClock.elapsedRealtimeNanos()
-                if (waitNs <= 0L) break
-                runCatching { frameSignal.awaitNanos(waitNs) }
-            }
+        val posHandle = GLES20.glGetAttribLocation(programId, "aPosition")
+        val texHandle = GLES20.glGetAttribLocation(programId, "aTexCoord")
+        val texMatrixHandle = GLES20.glGetUniformLocation(programId, "uTexMatrix")
+        val texelSizeHandle = if (enableSharpnessBoost) {
+            GLES20.glGetUniformLocation(programId, "uTexelSize")
+        } else {
+            -1
         }
-        if (!running.get()) return
+
+        val vertexBuf = toFloatBuffer(FULL_QUAD)
+        val texBuf = toFloatBuffer(if (rotationDegrees == 90) TEX_COORDS_90 else TEX_COORDS_0)
+        val stMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+
+        val safeFps = targetFps.coerceIn(30, 120)
+        val frameIntervalNs = 1_000_000_000L / safeFps.toLong()
+        val minIntervalNs = if (enforceConstantFrameRate) {
+            frameIntervalNs
+        } else {
+            (frameIntervalNs * 88L) / 100L
+        }
+        val idleKeepaliveNs = if (enforceConstantFrameRate) frameIntervalNs else 250_000_000L
 
         GLES20.glViewport(0, 0, encoderWidth, encoderHeight)
-        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
-        GLES20.glDisable(GLES20.GL_CULL_FACE)
-        GLES20.glDisable(GLES20.GL_BLEND)
-        GLES20.glDisable(GLES20.GL_DITHER)
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
-        GLES20.glUniform1i(samplerLoc, 0)
 
-        posBuf.position(0)
-        GLES20.glEnableVertexAttribArray(posLoc)
-        GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, posBuf)
-
-        texBuf.position(0)
-        GLES20.glEnableVertexAttribArray(texLoc)
-        GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texBuf)
-
-        val sessionStartWallNs = SystemClock.elapsedRealtimeNanos()
-        val basePtsNs = System.nanoTime().coerceAtLeast(1_000_000_000L)
+        var hasReceivedFirstFrame = false
+        var wasPaused = false
+        var pauseStartedNs = 0L
         var totalPausedNs = 0L
-        var pauseStartedNs = -1L
-        var nextSlotWallNs = sessionStartWallNs
-        var lastPtsNs = basePtsNs - 1L
+        var firstDrawRealNs = 0L
+        var lastEncodedPtsNs = -1L
+        var lastDrawRealNs = 0L
+        var cfrFrameIndex = 0L
+
+        // Wait briefly for the first VirtualDisplay frame before presenting
+        val firstDeadlineNs = SystemClock.elapsedRealtimeNanos() + FIRST_FRAME_WAIT_MS * 1_000_000L
+        frameLock.withLock {
+            while (running.get() && !frameAvailable) {
+                val remain = firstDeadlineNs - SystemClock.elapsedRealtimeNanos()
+                if (remain <= 0L) break
+                runCatching { frameSignal.awaitNanos(remain) }
+            }
+        }
 
         while (running.get()) {
             if (paused.get()) {
-                if (pauseStartedNs < 0L) {
+                if (!wasPaused) {
+                    wasPaused = true
                     pauseStartedNs = SystemClock.elapsedRealtimeNanos()
                 }
-                var drainWhilePaused = false
-                signalLock.withLock {
-                    if (hasPendingFrame) {
-                        hasPendingFrame = false
-                        drainWhilePaused = true
+                var pending = false
+                frameLock.withLock {
+                    if (frameAvailable) {
+                        frameAvailable = false
+                        pending = true
                     } else if (running.get() && paused.get()) {
-                        runCatching { frameSignal.awaitNanos(50_000_000L) }
+                        runCatching { frameSignal.await(80L, TimeUnit.MILLISECONDS) }
                     }
                 }
-                if (drainWhilePaused) {
-                    runCatching {
-                        surfaceTexture.updateTexImage()
-                        surfaceTexture.getTransformMatrix(texMatrix)
-                    }
+                if (pending) {
+                    runCatching { surfaceTexture.updateTexImage() }
                 }
                 continue
             }
 
-            if (pauseStartedNs >= 0L) {
-                val pausedDelta = (SystemClock.elapsedRealtimeNanos() - pauseStartedNs).coerceAtLeast(0L)
-                totalPausedNs += pausedDelta
-                nextSlotWallNs += pausedDelta
-                pauseStartedNs = -1L
+            if (wasPaused) {
+                wasPaused = false
+                if (pauseStartedNs > 0L) {
+                    totalPausedNs += (SystemClock.elapsedRealtimeNanos() - pauseStartedNs).coerceAtLeast(0L)
+                    pauseStartedNs = 0L
+                }
+                lastDrawRealNs = 0L
             }
 
-            // Wait cleanly until next target frame slot, waking immediately to drain SurfaceTexture
-            // if a newer frame arrives so SurfaceFlinger NEVER blocks or stalls.
-            var nowNs = SystemClock.elapsedRealtimeNanos()
-            while (running.get() && !paused.get() && nowNs < nextSlotWallNs) {
-                var drainNow = false
-                signalLock.withLock {
-                    if (hasPendingFrame) {
-                        hasPendingFrame = false
-                        drainNow = true
-                    } else {
-                        val waitNs = nextSlotWallNs - SystemClock.elapsedRealtimeNanos()
-                        if (waitNs > 300_000L) {
-                            runCatching { frameSignal.awaitNanos(waitNs) }
+            // Pure Condition wait — ZERO CPU busy-spinning
+            var gotFreshFrame = false
+            frameLock.withLock {
+                if (!frameAvailable && running.get() && !paused.get()) {
+                    val waitNs = if (hasReceivedFirstFrame && lastDrawRealNs > 0L) {
+                        val nextTargetRealNs = if (enforceConstantFrameRate) {
+                            firstDrawRealNs + totalPausedNs + cfrFrameIndex * frameIntervalNs
+                        } else {
+                            lastDrawRealNs + idleKeepaliveNs
                         }
+                        (nextTargetRealNs - SystemClock.elapsedRealtimeNanos()).coerceIn(1_000_000L, idleKeepaliveNs)
+                    } else {
+                        idleKeepaliveNs
                     }
+                    runCatching { frameSignal.awaitNanos(waitNs) }
                 }
-                if (drainNow) {
-                    runCatching {
-                        surfaceTexture.updateTexImage()
-                        surfaceTexture.getTransformMatrix(texMatrix)
-                    }
+                if (frameAvailable) {
+                    frameAvailable = false
+                    gotFreshFrame = true
                 }
-                nowNs = SystemClock.elapsedRealtimeNanos()
             }
+
             if (!running.get() || paused.get()) continue
 
-            var finalDrain = false
-            signalLock.withLock {
-                if (hasPendingFrame) {
-                    hasPendingFrame = false
-                    finalDrain = true
-                }
-            }
-            if (finalDrain) {
+            val nowRealNs = SystemClock.elapsedRealtimeNanos()
+
+            if (gotFreshFrame) {
                 runCatching {
                     surfaceTexture.updateTexImage()
-                    surfaceTexture.getTransformMatrix(texMatrix)
+                    surfaceTexture.getTransformMatrix(stMatrix)
+                    hasReceivedFirstFrame = true
                 }
             }
-            if (!firstFrameReceived) {
-                nextSlotWallNs = SystemClock.elapsedRealtimeNanos() + frameIntervalNs
-                continue
-            }
 
-            val drawWallNs = SystemClock.elapsedRealtimeNanos()
-            val activeElapsedNs = (drawWallNs - sessionStartWallNs - totalPausedNs).coerceAtLeast(0L)
-            val ptsNs = (basePtsNs + activeElapsedNs).coerceAtLeast(lastPtsNs + 1_000L)
-            lastPtsNs = ptsNs
+            if (!hasReceivedFirstFrame) continue
 
-            GLES20.glUniformMatrix4fv(matrixLoc, 1, false, texMatrix, 0)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
-            if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
-                val err = EGL14.eglGetError()
-                if (running.get()) {
-                    Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(err)}")
+            // Throttle excess bursts beyond target FPS without busy-spinning
+            if (lastDrawRealNs > 0L && !enforceConstantFrameRate) {
+                val sinceLast = nowRealNs - lastDrawRealNs
+                if (sinceLast < minIntervalNs) {
+                    val sleepNs = (minIntervalNs - sinceLast).coerceAtMost(frameIntervalNs)
+                    frameLock.withLock {
+                        if (running.get() && !paused.get()) {
+                            runCatching { frameSignal.awaitNanos(sleepNs) }
+                        }
+                    }
+                    if (!running.get() || paused.get()) continue
                 }
-                break
             }
 
-            // Advance slot cleanly without cumulative drift or burst catch-up storms
-            nextSlotWallNs += frameIntervalNs
-            val afterSwapNs = SystemClock.elapsedRealtimeNanos()
-            if (nextSlotWallNs < afterSwapNs - frameIntervalNs) {
-                nextSlotWallNs = afterSwapNs
+            val drawRealNs = SystemClock.elapsedRealtimeNanos()
+            if (firstDrawRealNs == 0L) {
+                firstDrawRealNs = drawRealNs
             }
+
+            val targetPtsNs = if (enforceConstantFrameRate) {
+                val pts = cfrFrameIndex * frameIntervalNs
+                cfrFrameIndex++
+                pts
+            } else {
+                val rawPts = (drawRealNs - firstDrawRealNs - totalPausedNs).coerceAtLeast(0L)
+                if (lastEncodedPtsNs >= 0L && rawPts <= lastEncodedPtsNs) {
+                    lastEncodedPtsNs + 1_000_000L
+                } else {
+                    rawPts
+                }
+            }
+
+            drawFrame(
+                programId = programId,
+                posHandle = posHandle,
+                texHandle = texHandle,
+                texMatrixHandle = texMatrixHandle,
+                texelSizeHandle = texelSizeHandle,
+                textureId = textureId,
+                vertexBuf = vertexBuf,
+                texBuf = texBuf,
+                stMatrix = stMatrix
+            )
+
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, targetPtsNs)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            lastEncodedPtsNs = targetPtsNs
+            lastDrawRealNs = drawRealNs
         }
     }
 
-    private fun chooseRecordableConfig(display: EGLDisplay): EGLConfig? {
-        val preferred = intArrayOf(
+    private fun drawFrame(
+        programId: Int,
+        posHandle: Int,
+        texHandle: Int,
+        texMatrixHandle: Int,
+        texelSizeHandle: Int,
+        textureId: Int,
+        vertexBuf: FloatBuffer,
+        texBuf: FloatBuffer,
+        stMatrix: FloatArray
+    ) {
+        GLES20.glUseProgram(programId)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+
+        GLES20.glUniformMatrix4fv(texMatrixHandle, 1, false, stMatrix, 0)
+        if (texelSizeHandle >= 0) {
+            GLES20.glUniform2f(texelSizeHandle, 1.0f / captureWidth.coerceAtLeast(1), 1.0f / captureHeight.coerceAtLeast(1))
+        }
+
+        GLES20.glEnableVertexAttribArray(posHandle)
+        GLES20.glVertexAttribPointer(posHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuf)
+        GLES20.glEnableVertexAttribArray(texHandle)
+        GLES20.glVertexAttribPointer(texHandle, 2, GLES20.GL_FLOAT, false, 0, texBuf)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(posHandle)
+        GLES20.glDisableVertexAttribArray(texHandle)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+    }
+
+    private fun initEgl(surface: Surface): Triple<EGLDisplay, EGLContext, EGLSurface> {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        check(display != EGL14.EGL_NO_DISPLAY) { "Unable to get EGL14 display" }
+        val version = IntArray(2)
+        check(EGL14.eglInitialize(display, version, 0, version, 1)) { "Unable to initialize EGL14" }
+
+        // Prefer OpenGL ES 3.0; seamlessly fall back to ES 2.0 if unsupported
+        val es3Config = chooseEglConfig(display, EGL_OPENGL_ES3_BIT)
+        val config: EGLConfig
+        val context: EGLContext
+        if (es3Config != null) {
+            val es3Ctx = EGL14.eglCreateContext(
+                display, es3Config, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0
+            )
+            if (es3Ctx != null && es3Ctx != EGL14.EGL_NO_CONTEXT) {
+                config = es3Config
+                context = es3Ctx
+                isGlEs3Active = true
+            } else {
+                val es2Cfg = chooseEglConfig(display, EGL14.EGL_OPENGL_ES2_BIT)
+                    ?: throw IllegalStateException("No matching EGL config")
+                config = es2Cfg
+                context = EGL14.eglCreateContext(
+                    display, config, EGL14.EGL_NO_CONTEXT,
+                    intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+                )
+                isGlEs3Active = false
+            }
+        } else {
+            config = chooseEglConfig(display, EGL14.EGL_OPENGL_ES2_BIT)
+                ?: throw IllegalStateException("No matching EGL config")
+            context = EGL14.eglCreateContext(
+                display, config, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            )
+            isGlEs3Active = false
+        }
+
+        check(context != EGL14.EGL_NO_CONTEXT) { "Failed to create EGLContext" }
+        val eglSurface = EGL14.eglCreateWindowSurface(
+            display, config, surface, intArrayOf(EGL14.EGL_NONE), 0
+        )
+        check(eglSurface != EGL14.EGL_NO_SURFACE) { "Failed to create EGLWindowSurface" }
+        check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent failed" }
+        return Triple(display, context, eglSurface)
+    }
+
+    private fun chooseEglConfig(display: EGLDisplay, renderableBit: Int): EGLConfig? {
+        val attribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_RENDERABLE_TYPE, renderableBit,
             EGL_RECORDABLE_ANDROID, 1,
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
-        if (EGL14.eglChooseConfig(display, preferred, 0, configs, 0, 1, numConfigs, 0) &&
-            numConfigs[0] > 0 && configs[0] != null
-        ) {
-            return configs[0]
+        return if (EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, numConfigs, 0) && numConfigs[0] > 0) {
+            configs[0]
+        } else {
+            null
         }
-
-        val fallback = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_NONE
-        )
-        if (EGL14.eglChooseConfig(display, fallback, 0, configs, 0, 1, numConfigs, 0) &&
-            numConfigs[0] > 0 && configs[0] != null
-        ) {
-            return configs[0]
-        }
-        return null
     }
 
-    private fun buildProgram(vertexSource: String, fragmentSource: String): Int {
-        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
-        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
+    private fun releaseEgl(display: EGLDisplay, context: EGLContext, surface: EGLSurface) {
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            runCatching {
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            }
+            if (surface != EGL14.EGL_NO_SURFACE) runCatching { EGL14.eglDestroySurface(display, surface) }
+            if (context != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(display, context) }
+            runCatching { EGL14.eglTerminate(display) }
+        }
+    }
+
+    private fun createExternalOesTexture(useNearest: Boolean): Int {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        val id = ids[0]
+        val filter = if (useNearest) GLES20.GL_NEAREST else GLES20.GL_LINEAR
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, filter)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+        return id
+    }
+
+    private fun buildProgram(vertexSrc: String, fragmentSrc: String): Int {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexSrc)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSrc)
         val program = GLES20.glCreateProgram()
         GLES20.glAttachShader(program, vs)
         GLES20.glAttachShader(program, fs)
         GLES20.glLinkProgram(program)
-        val status = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
         GLES20.glDeleteShader(vs)
         GLES20.glDeleteShader(fs)
-        if (status[0] != GLES20.GL_TRUE) {
-            val log = GLES20.glGetProgramInfoLog(program)
-            GLES20.glDeleteProgram(program)
-            throw IllegalStateException("GL program link failed: $log")
-        }
+        check(linkStatus[0] == GLES20.GL_TRUE) { "GLES program link failed: ${GLES20.glGetProgramInfoLog(program)}" }
         return program
     }
 
-    private fun compileShader(type: Int, source: String): Int {
+    private fun compileShader(type: Int, src: String): Int {
         val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source)
+        GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
         val status = IntArray(1)
         GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
-        if (status[0] != GLES20.GL_TRUE) {
-            val log = GLES20.glGetShaderInfoLog(shader)
-            GLES20.glDeleteShader(shader)
-            throw IllegalStateException("GL shader compile failed: $log")
-        }
+        check(status[0] == GLES20.GL_TRUE) { "GLES shader compile failed: ${GLES20.glGetShaderInfoLog(shader)}" }
         return shader
     }
 
-    private fun createExternalTexture(useNearest: Boolean): Int {
-        val texIds = IntArray(1)
-        GLES20.glGenTextures(1, texIds, 0)
-        val id = texIds[0]
-        val filter = if (useNearest) GLES20.GL_NEAREST else GLES20.GL_LINEAR
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id)
-        GLES20.glTexParameteri(
-            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-            GLES20.GL_TEXTURE_MIN_FILTER,
-            filter
-        )
-        GLES20.glTexParameteri(
-            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-            GLES20.GL_TEXTURE_MAG_FILTER,
-            filter
-        )
-        GLES20.glTexParameteri(
-            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-            GLES20.GL_TEXTURE_WRAP_S,
-            GLES20.GL_CLAMP_TO_EDGE
-        )
-        GLES20.glTexParameteri(
-            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
-            GLES20.GL_TEXTURE_WRAP_T,
-            GLES20.GL_CLAMP_TO_EDGE
-        )
-        return id
-    }
-
-    private fun createFloatBuffer(data: FloatArray): FloatBuffer {
+    private fun toFloatBuffer(data: FloatArray): FloatBuffer {
         return ByteBuffer.allocateDirect(data.size * 4)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
-            .apply {
-                put(data)
-                position(0)
-            }
+            .put(data)
+            .apply { position(0) }
     }
 }

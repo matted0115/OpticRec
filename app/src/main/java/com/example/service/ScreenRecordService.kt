@@ -25,11 +25,13 @@ import com.example.R
 import com.example.engine.AudioOnlyRecordingEngine
 import com.example.engine.HardwareEncoderDetector
 import com.example.engine.ScreenRecordingEngine
+import com.example.model.AudioQualityOption
 import com.example.model.AudioSourceOption
 import com.example.model.BitrateQuality
 import com.example.model.CaptureMode
 import com.example.model.CodecPreference
 import com.example.model.FpsOption
+import com.example.model.FramePacingMode
 import com.example.model.OrientationOption
 import com.example.model.RecordingSettings
 import com.example.model.RecordingState
@@ -38,11 +40,13 @@ import com.example.ui.Formatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class ScreenRecordService : Service() {
@@ -65,9 +69,14 @@ class ScreenRecordService : Service() {
         const val EXTRA_RESOLUTION = "extra_resolution"
         const val EXTRA_ORIENTATION = "extra_orientation"
         const val EXTRA_AUDIO_SOURCE = "extra_audio_source"
+        const val EXTRA_AUDIO_QUALITY = "extra_audio_quality"
+        const val EXTRA_INTERNAL_GAIN = "extra_internal_gain"
+        const val EXTRA_MIC_GAIN = "extra_mic_gain"
         const val EXTRA_FPS = "extra_fps"
         const val EXTRA_CODEC = "extra_codec"
         const val EXTRA_QUALITY = "extra_quality"
+        const val EXTRA_PACING_MODE = "extra_pacing_mode"
+        const val EXTRA_GPU_SHARPNESS = "extra_gpu_sharpness"
 
         fun createStartIntent(
             context: Context,
@@ -85,9 +94,14 @@ class ScreenRecordService : Service() {
                 putExtra(EXTRA_RESOLUTION, settings.resolution.name)
                 putExtra(EXTRA_ORIENTATION, settings.orientation.name)
                 putExtra(EXTRA_AUDIO_SOURCE, settings.effectiveAudioSource.name)
+                putExtra(EXTRA_AUDIO_QUALITY, settings.effectiveAudioQuality.name)
+                putExtra(EXTRA_INTERNAL_GAIN, settings.internalGain)
+                putExtra(EXTRA_MIC_GAIN, settings.micGain)
                 putExtra(EXTRA_FPS, settings.fpsOption.name)
                 putExtra(EXTRA_CODEC, settings.codecPreference.name)
                 putExtra(EXTRA_QUALITY, settings.bitrateQuality.name)
+                putExtra(EXTRA_PACING_MODE, settings.framePacingMode.name)
+                putExtra(EXTRA_GPU_SHARPNESS, settings.gpuSharpnessBoost)
             }
         }
 
@@ -109,8 +123,10 @@ class ScreenRecordService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var videoEngine: ScreenRecordingEngine? = null
     private var audioEngine: AudioOnlyRecordingEngine? = null
+    private var startJob: Job? = null
     private var tickerJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var isStarting = false
 
     private var activeElapsedMs = 0L
     private var lastTickRealtimeMs = 0L
@@ -119,6 +135,7 @@ class ScreenRecordService : Service() {
     private var activeFps = 60
     private var activeCodecLabel = "H.264 HW"
     private var activeAudioLabel = "Internal"
+    private var activePipelineLabel = "Zero-Copy Direct"
     private var activeIsAudioOnly = false
 
     private val hasActiveEngine: Boolean
@@ -142,7 +159,7 @@ class ScreenRecordService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep foreground capture running seamlessly even if app is swiped from Recents
+        // Keep foreground capture running seamlessly even if swiped from Recents
     }
 
     @SuppressLint("WakelockTimeout")
@@ -150,76 +167,33 @@ class ScreenRecordService : Service() {
         releaseRecordingWakeLock()
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "OpticRec::CaptureWakeLock"
-            ).apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpticRec::CaptureWakeLock").apply {
                 setReferenceCounted(false)
                 acquire(WAKE_LOCK_TIMEOUT_MS)
             }
-        }.onFailure {
-            Log.w(TAG, "Unable to acquire recording wake lock", it)
-        }
+        }.onFailure { Log.w(TAG, "Unable to acquire wake lock", it) }
     }
 
     private fun releaseRecordingWakeLock() {
         runCatching {
-            wakeLock?.let { wl ->
-                if (wl.isHeld) wl.release()
-            }
+            wakeLock?.let { wl -> if (wl.isHeld) wl.release() }
         }
         wakeLock = null
     }
 
     private fun handleStart(intent: Intent) {
-        if (hasActiveEngine) return
+        if (hasActiveEngine || isStarting) return
+        isStarting = true
 
-        val freeBytes = HardwareEncoderDetector.getAvailableStorageBytes()
-        if (freeBytes in 1 until MIN_FREE_STORAGE_BYTES) {
-            RecordingSessionController.updateState(RecordingState.Idle)
-            RecordingSessionController.emitEvent(
-                RecordingEvent.Error(getString(R.string.error_low_storage))
-            )
-            stopSelf()
-            return
-        }
-
-        val captureMode = intent.getStringExtra(EXTRA_CAPTURE_MODE)
-            ?.let { runCatching { CaptureMode.valueOf(it) }.getOrNull() }
-            ?: CaptureMode.SCREEN_VIDEO
-
-        val settings = RecordingSettings(
-            captureMode = captureMode,
-            resolution = intent.getStringExtra(EXTRA_RESOLUTION)
-                ?.let { runCatching { ResolutionOption.valueOf(it) }.getOrNull() }
-                ?: ResolutionOption.NATIVE_FULL,
-            orientation = intent.getStringExtra(EXTRA_ORIENTATION)
-                ?.let { runCatching { OrientationOption.valueOf(it) }.getOrNull() }
-                ?: OrientationOption.AUTO,
-            audioSource = intent.getStringExtra(EXTRA_AUDIO_SOURCE)
-                ?.let { runCatching { AudioSourceOption.valueOf(it) }.getOrNull() }
-                ?: AudioSourceOption.INTERNAL,
-            fpsOption = intent.getStringExtra(EXTRA_FPS)
-                ?.let { runCatching { FpsOption.valueOf(it) }.getOrNull() }
-                ?: FpsOption.AUTO,
-            codecPreference = intent.getStringExtra(EXTRA_CODEC)
-                ?.let { stored ->
-                    if (stored == "AUTO_BEST") CodecPreference.AUTO
-                    else runCatching { CodecPreference.valueOf(stored) }.getOrNull()
-                }
-                ?: CodecPreference.AUTO,
-            bitrateQuality = intent.getStringExtra(EXTRA_QUALITY)
-                ?.let { runCatching { BitrateQuality.valueOf(it) }.getOrNull() }
-                ?: BitrateQuality.ADAPTIVE
-        )
-
+        val settings = parseSettingsFromIntent(intent)
         val hasAudioPerm = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
         val requestedAudio = settings.effectiveAudioSource
-        if (captureMode == CaptureMode.AUDIO_ONLY && !hasAudioPerm) {
+        if (settings.captureMode == CaptureMode.AUDIO_ONLY && !hasAudioPerm) {
+            isStarting = false
             RecordingSessionController.updateState(RecordingState.Idle)
             RecordingSessionController.emitEvent(
                 RecordingEvent.Error(getString(R.string.error_audio_only_permission_needed))
@@ -234,41 +208,30 @@ class ScreenRecordService : Service() {
             requestedAudio
         }
 
-        val needsProjection = captureMode == CaptureMode.SCREEN_VIDEO || effectiveAudio.capturesInternal
+        val needsProjection = settings.captureMode == CaptureMode.SCREEN_VIDEO || effectiveAudio.capturesInternal
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
         val projectionData: Intent? = intent.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
 
         if (needsProjection && projectionData == null) {
+            isStarting = false
             RecordingSessionController.updateState(RecordingState.Idle)
             RecordingSessionController.emitEvent(RecordingEvent.Error("Missing screen capture token"))
             stopSelf()
             return
         }
 
-        activeIsAudioOnly = captureMode == CaptureMode.AUDIO_ONLY
+        activeIsAudioOnly = settings.captureMode == CaptureMode.AUDIO_ONLY
         activeAudioLabel = effectiveAudio.shortLabel
+        activeCodecLabel = if (activeIsAudioOnly) settings.effectiveAudioQuality.label else "Initializing…"
 
-        val resolvedConfig = if (!activeIsAudioOnly) {
-            HardwareEncoderDetector.resolveConfig(this, settings).also { cfg ->
-                activeWidth = cfg.width
-                activeHeight = cfg.height
-                activeFps = cfg.fps
-                activeCodecLabel = cfg.codecDisplayLabel
-            }
-        } else {
-            activeWidth = 0
-            activeHeight = 0
-            activeFps = 0
-            activeCodecLabel = "M4A · 320k"
-            null
-        }
-
+        // Immediately enter foreground on Main thread BEFORE any encoder probing to guarantee zero ANR
         val fgsType = computeForegroundServiceType(needsProjection, effectiveAudio, hasAudioPerm)
         val initialNotif = buildNotification(isPaused = false, elapsedMs = 0L, bytes = 0L)
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotif, fgsType)
         } catch (e: Exception) {
             Log.e(TAG, "Unable to start foreground service", e)
+            isStarting = false
             RecordingSessionController.updateState(RecordingState.Idle)
             RecordingSessionController.emitEvent(
                 RecordingEvent.Error("Could not start capture service: ${e.localizedMessage}")
@@ -277,87 +240,149 @@ class ScreenRecordService : Service() {
             return
         }
 
-        val mediaProjection: MediaProjection? = if (needsProjection && projectionData != null) {
-            val projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startJob = serviceScope.launch {
             try {
-                projectionManager.getMediaProjection(resultCode, projectionData)
+                val freeBytes = withContext(Dispatchers.IO) { HardwareEncoderDetector.getAvailableStorageBytes() }
+                if (freeBytes in 1 until MIN_FREE_STORAGE_BYTES) {
+                    abortStartWithError(getString(R.string.error_low_storage))
+                    return@launch
+                }
+
+                val resolvedConfig = if (!activeIsAudioOnly) {
+                    withContext(Dispatchers.Default) {
+                        HardwareEncoderDetector.resolveConfig(this@ScreenRecordService, settings)
+                    }
+                } else {
+                    null
+                }
+
+                val mediaProjection: MediaProjection? = if (needsProjection && projectionData != null) {
+                    val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    runCatching { pm.getMediaProjection(resultCode, projectionData) }.getOrNull()
+                } else {
+                    null
+                }
+
+                if (needsProjection && mediaProjection == null) {
+                    abortStartWithError("Capture permission expired. Please try again.")
+                    return@launch
+                }
+
+                acquireRecordingWakeLock()
+
+                if (activeIsAudioOnly) {
+                    val newAudioEngine = AudioOnlyRecordingEngine(
+                        context = this@ScreenRecordService,
+                        mediaProjection = mediaProjection,
+                        audioSource = effectiveAudio,
+                        audioQuality = settings.effectiveAudioQuality,
+                        internalGain = settings.internalGain,
+                        micGain = settings.micGain,
+                        onSystemProjectionStopped = { serviceScope.launch { handleStop() } },
+                        onError = { msg ->
+                            serviceScope.launch {
+                                RecordingSessionController.emitEvent(RecordingEvent.Error(msg))
+                                handleStop()
+                            }
+                        }
+                    )
+                    withContext(Dispatchers.IO) { newAudioEngine.start() }
+                    audioEngine = newAudioEngine
+                    activeWidth = 0
+                    activeHeight = 0
+                    activeFps = 0
+                    activeCodecLabel = newAudioEngine.activeFormatLabel
+                    activePipelineLabel = "Audio Studio"
+                } else {
+                    val cfg = resolvedConfig ?: throw IllegalStateException("Missing encoder configuration")
+                    val projection = mediaProjection ?: throw IllegalStateException("Missing MediaProjection")
+                    val newVideoEngine = ScreenRecordingEngine(
+                        context = this@ScreenRecordService,
+                        mediaProjection = projection,
+                        encoderConfig = cfg,
+                        audioSource = effectiveAudio,
+                        audioQuality = settings.effectiveAudioQuality,
+                        internalGain = settings.internalGain,
+                        micGain = settings.micGain,
+                        framePacingMode = settings.framePacingMode,
+                        gpuSharpnessBoost = settings.gpuSharpnessBoost,
+                        onSystemProjectionStopped = { serviceScope.launch { handleStop() } },
+                        onError = { msg ->
+                            serviceScope.launch {
+                                RecordingSessionController.emitEvent(RecordingEvent.Error(msg))
+                                handleStop()
+                            }
+                        }
+                    )
+                    withContext(Dispatchers.IO) { newVideoEngine.start() }
+                    videoEngine = newVideoEngine
+                    activeWidth = newVideoEngine.actualWidth
+                    activeHeight = newVideoEngine.actualHeight
+                    activeFps = newVideoEngine.actualFps
+                    activeCodecLabel = newVideoEngine.activeCodecLabel
+                    activePipelineLabel = newVideoEngine.activePipelineLabel
+                }
+
+                isStarting = false
+                activeElapsedMs = 0L
+                lastTickRealtimeMs = SystemClock.elapsedRealtime()
+                publishRecordingState(isPaused = false)
+                updateNotification(isPaused = false)
+                QuickRecordTileService.requestTileRefresh(this@ScreenRecordService)
+                startTicker()
             } catch (e: Exception) {
-                Log.e(TAG, "getMediaProjection failed", e)
-                null
+                Log.e(TAG, "Recording engine failed to start", e)
+                abortStartWithError("Capture error: ${e.localizedMessage ?: "Unsupported configuration"}")
             }
-        } else {
-            null
         }
+    }
 
-        if (needsProjection && mediaProjection == null) {
-            RecordingSessionController.updateState(RecordingState.Idle)
-            RecordingSessionController.emitEvent(
-                RecordingEvent.Error("Capture permission expired. Please try again.")
-            )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
-        }
+    private fun abortStartWithError(message: String) {
+        isStarting = false
+        releaseRecordingWakeLock()
+        RecordingSessionController.updateState(RecordingState.Idle)
+        RecordingSessionController.emitEvent(RecordingEvent.Error(message))
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
 
-        acquireRecordingWakeLock()
+    private fun parseSettingsFromIntent(intent: Intent): RecordingSettings {
+        val captureMode = intent.getStringExtra(EXTRA_CAPTURE_MODE)
+            ?.let { runCatching { CaptureMode.valueOf(it) }.getOrNull() }
+            ?: CaptureMode.SCREEN_VIDEO
 
-        try {
-            if (activeIsAudioOnly) {
-                val newAudioEngine = AudioOnlyRecordingEngine(
-                    context = this,
-                    mediaProjection = mediaProjection,
-                    audioSource = effectiveAudio,
-                    onSystemProjectionStopped = { serviceScope.launch { handleStop() } },
-                    onError = { msg ->
-                        serviceScope.launch {
-                            RecordingSessionController.emitEvent(RecordingEvent.Error(msg))
-                            handleStop()
-                        }
-                    }
-                )
-                newAudioEngine.start()
-                audioEngine = newAudioEngine
-                activeCodecLabel = "M4A · ${newAudioEngine.activeBitrateBps / 1000}k"
-            } else {
-                val cfg = resolvedConfig ?: throw IllegalStateException("Missing encoder configuration")
-                val projection = mediaProjection ?: throw IllegalStateException("Missing MediaProjection")
-                val newVideoEngine = ScreenRecordingEngine(
-                    context = this,
-                    mediaProjection = projection,
-                    encoderConfig = cfg,
-                    audioSource = effectiveAudio,
-                    onSystemProjectionStopped = { serviceScope.launch { handleStop() } },
-                    onError = { msg ->
-                        serviceScope.launch {
-                            RecordingSessionController.emitEvent(RecordingEvent.Error(msg))
-                            handleStop()
-                        }
-                    }
-                )
-                newVideoEngine.start()
-                videoEngine = newVideoEngine
-                activeWidth = newVideoEngine.actualWidth
-                activeHeight = newVideoEngine.actualHeight
-                activeFps = newVideoEngine.actualFps
-                activeCodecLabel = newVideoEngine.activeCodecLabel
-            }
-
-            activeElapsedMs = 0L
-            lastTickRealtimeMs = SystemClock.elapsedRealtime()
-            publishRecordingState(isPaused = false)
-            updateNotification(isPaused = false)
-            QuickRecordTileService.requestTileRefresh(this)
-            startTicker()
-        } catch (e: Exception) {
-            Log.e(TAG, "Recording engine failed to start", e)
-            releaseRecordingWakeLock()
-            RecordingSessionController.updateState(RecordingState.Idle)
-            RecordingSessionController.emitEvent(
-                RecordingEvent.Error("Capture error: ${e.localizedMessage ?: "Unsupported configuration"}")
-            )
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
+        return RecordingSettings(
+            captureMode = captureMode,
+            resolution = intent.getStringExtra(EXTRA_RESOLUTION)
+                ?.let { runCatching { ResolutionOption.valueOf(it) }.getOrNull() }
+                ?: ResolutionOption.NATIVE_FULL,
+            orientation = intent.getStringExtra(EXTRA_ORIENTATION)
+                ?.let { runCatching { OrientationOption.valueOf(it) }.getOrNull() }
+                ?: OrientationOption.AUTO,
+            audioSource = intent.getStringExtra(EXTRA_AUDIO_SOURCE)
+                ?.let { runCatching { AudioSourceOption.valueOf(it) }.getOrNull() }
+                ?: AudioSourceOption.INTERNAL,
+            audioQuality = intent.getStringExtra(EXTRA_AUDIO_QUALITY)
+                ?.let { runCatching { AudioQualityOption.valueOf(it) }.getOrNull() }
+                ?: AudioQualityOption.AAC_320,
+            internalGain = intent.getFloatExtra(EXTRA_INTERNAL_GAIN, 1.0f).coerceIn(0f, 1.5f),
+            micGain = intent.getFloatExtra(EXTRA_MIC_GAIN, 1.0f).coerceIn(0f, 1.5f),
+            fpsOption = intent.getStringExtra(EXTRA_FPS)
+                ?.let { runCatching { FpsOption.valueOf(it) }.getOrNull() }
+                ?: FpsOption.AUTO,
+            codecPreference = intent.getStringExtra(EXTRA_CODEC)
+                ?.let { stored ->
+                    if (stored == "AUTO_BEST") CodecPreference.AUTO
+                    else runCatching { CodecPreference.valueOf(stored) }.getOrNull()
+                } ?: CodecPreference.AUTO,
+            bitrateQuality = intent.getStringExtra(EXTRA_QUALITY)
+                ?.let { runCatching { BitrateQuality.valueOf(it) }.getOrNull() }
+                ?: BitrateQuality.ADAPTIVE,
+            framePacingMode = intent.getStringExtra(EXTRA_PACING_MODE)
+                ?.let { runCatching { FramePacingMode.valueOf(it) }.getOrNull() }
+                ?: FramePacingMode.ZERO_COPY_VFR,
+            gpuSharpnessBoost = intent.getBooleanExtra(EXTRA_GPU_SHARPNESS, false)
+        )
     }
 
     private fun handlePause() {
@@ -392,6 +417,10 @@ class ScreenRecordService : Service() {
     }
 
     private fun handleStop() {
+        startJob?.cancel()
+        startJob = null
+        isStarting = false
+
         val vEng = videoEngine
         val aEng = audioEngine
         if (vEng == null && aEng == null) {
@@ -409,9 +438,12 @@ class ScreenRecordService : Service() {
         val wasAudioOnly = activeIsAudioOnly
         RecordingSessionController.updateState(RecordingState.Finalizing)
 
-        serviceScope.launch(Dispatchers.IO) {
-            val savedUri = vEng?.stopAndFinalize(deleteIncomplete = false)
-                ?: aEng?.stopAndFinalize(deleteIncomplete = false)
+        serviceScope.launch {
+            // NonCancellable guarantees muxer.stop() & IS_PENDING=0 finish even if service is destroyed mid-save
+            val savedUri = withContext(Dispatchers.IO + NonCancellable) {
+                vEng?.stopAndFinalize(deleteIncomplete = false)
+                    ?: aEng?.stopAndFinalize(deleteIncomplete = false)
+            }
             releaseRecordingWakeLock()
             RecordingSessionController.updateState(RecordingState.Idle)
             if (savedUri != null) {
@@ -448,11 +480,9 @@ class ScreenRecordService : Service() {
                     updateNotification(isPaused = paused)
                 }
                 if (tickCount % 80 == 0) {
-                    val remaining = HardwareEncoderDetector.getAvailableStorageBytes()
+                    val remaining = withContext(Dispatchers.IO) { HardwareEncoderDetector.getAvailableStorageBytes() }
                     if (remaining in 1 until MIN_FREE_STORAGE_BYTES) {
-                        RecordingSessionController.emitEvent(
-                            RecordingEvent.Error(getString(R.string.error_low_storage))
-                        )
+                        RecordingSessionController.emitEvent(RecordingEvent.Error(getString(R.string.error_low_storage)))
                         handleStop()
                         break
                     }
@@ -462,27 +492,28 @@ class ScreenRecordService : Service() {
         }
     }
 
-    private fun currentBytesWritten(): Long {
-        return videoEngine?.getBytesWritten() ?: audioEngine?.getBytesWritten() ?: 0L
-    }
-
-    private fun currentAudioLevel(): Float {
-        return videoEngine?.getAudioLevel() ?: audioEngine?.getAudioLevel() ?: 0f
-    }
+    private fun currentBytesWritten(): Long =
+        videoEngine?.getBytesWritten() ?: audioEngine?.getBytesWritten() ?: 0L
 
     private fun publishRecordingState(isPaused: Boolean) {
+        val levelL = if (isPaused) 0f else (videoEngine?.getAudioLevelLeft() ?: audioEngine?.getAudioLevelLeft() ?: 0f)
+        val levelR = if (isPaused) 0f else (videoEngine?.getAudioLevelRight() ?: audioEngine?.getAudioLevelRight() ?: 0f)
         RecordingSessionController.updateState(
             RecordingState.Recording(
                 elapsedMs = activeElapsedMs,
                 isPaused = isPaused,
                 estimatedBytes = currentBytesWritten(),
-                audioLevel = if (isPaused) 0f else currentAudioLevel(),
+                audioLevel = maxOf(levelL, levelR),
+                audioLevelLeft = levelL,
+                audioLevelRight = levelR,
                 activeWidth = activeWidth,
                 activeHeight = activeHeight,
                 activeFps = activeFps,
                 measuredFps = if (isPaused || activeIsAudioOnly) 0 else (videoEngine?.getMeasuredFps() ?: 0),
+                liveBitrateKbps = if (isPaused || activeIsAudioOnly) 0 else (videoEngine?.getLiveBitrateKbps() ?: 0),
                 activeCodecLabel = activeCodecLabel,
                 activeAudioLabel = activeAudioLabel,
+                pipelineLabel = activePipelineLabel,
                 isAudioOnly = activeIsAudioOnly
             )
         )
@@ -494,9 +525,7 @@ class ScreenRecordService : Service() {
         hasAudioPerm: Boolean
     ): Int {
         var type = 0
-        if (needsProjection) {
-            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        }
+        if (needsProjection) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (audioSource.requiresAudioPermission && hasAudioPerm) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
@@ -513,22 +542,19 @@ class ScreenRecordService : Service() {
             setShowBadge(false)
             setSound(null, null)
         }
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(channel)
+        runCatching { getSystemService(NotificationManager::class.java).createNotificationChannel(channel) }
     }
 
     private fun updateNotification(isPaused: Boolean) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(
-            NOTIFICATION_ID,
-            buildNotification(isPaused, activeElapsedMs, currentBytesWritten())
-        )
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, buildNotification(isPaused, activeElapsedMs, currentBytesWritten()))
+        }
     }
 
     private fun buildNotification(isPaused: Boolean, elapsedMs: Long, bytes: Long): Notification {
         val openAppIntent = PendingIntent.getActivity(
-            this,
-            0,
+            this, 0,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
@@ -538,15 +564,13 @@ class ScreenRecordService : Service() {
         val toggleAction = if (isPaused) ACTION_RESUME else ACTION_PAUSE
         val toggleLabel = getString(if (isPaused) R.string.notif_action_resume else R.string.notif_action_pause)
         val togglePendingIntent = PendingIntent.getService(
-            this,
-            1,
+            this, 1,
             Intent(this, ScreenRecordService::class.java).apply { action = toggleAction },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val stopPendingIntent = PendingIntent.getService(
-            this,
-            2,
+            this, 2,
             Intent(this, ScreenRecordService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -582,12 +606,11 @@ class ScreenRecordService : Service() {
 
     private fun formatTimecodeShort(ms: Long): String {
         val totalSec = ms / 1000L
-        val mins = totalSec / 60L
-        val secs = totalSec % 60L
-        return String.format(Locale.US, "%02d:%02d", mins, secs)
+        return String.format(Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
     }
 
     override fun onDestroy() {
+        startJob?.cancel()
         tickerJob?.cancel()
         videoEngine?.let { active ->
             videoEngine = null

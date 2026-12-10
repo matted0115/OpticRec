@@ -10,13 +10,17 @@ import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.data.RecordingsRepository
 import com.example.data.SettingsRepository
+import com.example.engine.ClipStudioProcessor
 import com.example.engine.HardwareEncoderDetector
+import com.example.engine.WaveformAnalyzer
+import com.example.model.AudioQualityOption
 import com.example.model.AudioSourceOption
 import com.example.model.BitrateQuality
 import com.example.model.CaptureMode
 import com.example.model.CodecPreference
 import com.example.model.CountdownOption
 import com.example.model.FpsOption
+import com.example.model.FramePacingMode
 import com.example.model.HardwareProfile
 import com.example.model.OrientationOption
 import com.example.model.RecordedVideo
@@ -24,6 +28,7 @@ import com.example.model.RecordingSettings
 import com.example.model.RecordingState
 import com.example.model.ResolutionOption
 import com.example.model.ResolvedEncoderConfig
+import com.example.model.StudioPreset
 import com.example.service.RecordingEvent
 import com.example.service.RecordingSessionController
 import com.example.service.ScreenRecordService
@@ -63,8 +68,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = RecordingSettings()
         )
 
+    // Instant zero-jank initial profile; full MediaCodecList scan runs off-main-thread in init
     private val _hardwareProfile = MutableStateFlow(
-        HardwareEncoderDetector.detectHardwareProfile(appContext)
+        HardwareEncoderDetector.buildFastInitialProfile(appContext)
     )
     val hardwareProfile: StateFlow<HardwareProfile> = _hardwareProfile.asStateFlow()
 
@@ -73,10 +79,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val height: Int,
         val densityDpi: Int,
         val currentHz: Int,
-        val maxHz: Int
+        val maxHz: Int,
+        val av1Ready: Boolean
     )
 
-    // Recomputes off-main-thread ONLY when settings or actual display geometry/Hz change (0ms on resume)
     val resolvedConfig: StateFlow<ResolvedEncoderConfig> = combine(
         settings,
         hardwareProfile
@@ -86,7 +92,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     height = it.nativeHeight,
                     densityDpi = it.densityDpi,
                     currentHz = it.currentRefreshRateHz,
-                    maxHz = it.maxRefreshRateHz
+                    maxHz = it.maxRefreshRateHz,
+                    av1Ready = it.supportsAv1Hw
                 )
             }
             .distinctUntilChanged()
@@ -106,7 +113,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingRecordings = MutableStateFlow(false)
     val isLoadingRecordings: StateFlow<Boolean> = _isLoadingRecordings.asStateFlow()
 
-    private val _snackbarMessages = MutableSharedFlow<UiNotification>(extraBufferCapacity = 4)
+    private val _isProcessingClip = MutableStateFlow(false)
+    val isProcessingClip: StateFlow<Boolean> = _isProcessingClip.asStateFlow()
+
+    private val _snackbarMessages = MutableSharedFlow<UiNotification>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<UiNotification> = _snackbarMessages.asSharedFlow()
 
     private var countdownJob: Job? = null
@@ -115,6 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.migrateLegacyDefaultsIfNeeded()
         }
+        refreshHardwareProfile()
         refreshRecordings()
         viewModelScope.launch {
             RecordingSessionController.events.collect { event ->
@@ -151,6 +162,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applyStudioPreset(preset: StudioPreset) {
+        viewModelScope.launch {
+            settingsRepo.applyPreset(preset, settings.value)
+            _snackbarMessages.tryEmit(UiNotification("${preset.label} preset active"))
+        }
+    }
+
     fun setCaptureMode(mode: CaptureMode) {
         viewModelScope.launch { settingsRepo.setCaptureMode(mode) }
     }
@@ -167,6 +185,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setAudioSource(option) }
     }
 
+    fun setAudioQuality(option: AudioQualityOption) {
+        viewModelScope.launch { settingsRepo.setAudioQuality(option) }
+    }
+
+    fun setInternalGain(gain: Float) {
+        viewModelScope.launch { settingsRepo.setInternalGain(gain) }
+    }
+
+    fun setMicGain(gain: Float) {
+        viewModelScope.launch { settingsRepo.setMicGain(gain) }
+    }
+
     fun setFpsOption(option: FpsOption) {
         viewModelScope.launch { settingsRepo.setFpsOption(option) }
     }
@@ -177,6 +207,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBitrateQuality(option: BitrateQuality) {
         viewModelScope.launch { settingsRepo.setBitrateQuality(option) }
+    }
+
+    fun setFramePacingMode(mode: FramePacingMode) {
+        viewModelScope.launch { settingsRepo.setFramePacingMode(mode) }
+    }
+
+    fun setGpuSharpnessBoost(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setGpuSharpnessBoost(enabled) }
     }
 
     fun setCountdown(option: CountdownOption) {
@@ -193,7 +231,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onReadyToMinimize: () -> Unit
     ) {
         val currentState = RecordingSessionController.state.value
-        if (currentState is RecordingState.Recording || currentState is RecordingState.Finalizing) {
+        if (currentState is RecordingState.Recording ||
+            currentState is RecordingState.Finalizing ||
+            currentState is RecordingState.Countdown
+        ) {
             return
         }
         val currentSettings = settings.value
@@ -201,8 +242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         countdownJob?.cancel()
         if (countdownSeconds <= 0) {
-            launchService(resultCode, data, currentSettings)
-            if (currentSettings.autoMinimizeOnStart) {
+            if (launchService(resultCode, data, currentSettings) && currentSettings.autoMinimizeOnStart) {
                 onReadyToMinimize()
             }
             return
@@ -210,11 +250,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         countdownJob = viewModelScope.launch {
             for (sec in countdownSeconds downTo 1) {
-                RecordingSessionController.updateState(RecordingState.Countdown(sec))
+                RecordingSessionController.updateState(
+                    RecordingState.Countdown(secondsRemaining = sec, totalSeconds = countdownSeconds)
+                )
                 delay(1000L)
             }
-            launchService(resultCode, data, currentSettings)
-            if (currentSettings.autoMinimizeOnStart) {
+            if (launchService(resultCode, data, currentSettings) && currentSettings.autoMinimizeOnStart) {
                 delay(180L)
                 onReadyToMinimize()
             }
@@ -233,14 +274,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resultCode: Int,
         data: Intent?,
         currentSettings: RecordingSettings
-    ) {
+    ): Boolean {
         val intent = ScreenRecordService.createStartIntent(
             context = appContext,
             resultCode = resultCode,
             data = data,
             settings = currentSettings
         )
-        ContextCompat.startForegroundService(appContext, intent)
+        return runCatching {
+            ContextCompat.startForegroundService(appContext, intent)
+            true
+        }.onFailure { err ->
+            RecordingSessionController.updateState(RecordingState.Idle)
+            _snackbarMessages.tryEmit(
+                UiNotification("Unable to launch capture service: ${err.localizedMessage ?: "Blocked"}")
+            )
+        }.getOrDefault(false)
     }
 
     fun pauseRecording() {
@@ -267,6 +316,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun loadThumbnail(uri: Uri): Bitmap? = recordingsRepo.loadThumbnail(uri)
 
+    suspend fun loadAudioWaveform(video: RecordedVideo, barCount: Int = 44): List<Float> {
+        return WaveformAnalyzer.extractWaveform(
+            context = appContext,
+            uri = video.uri,
+            isWav = video.isLosslessWav,
+            barCount = barCount
+        )
+    }
+
+    fun trimVideoLossless(
+        video: RecordedVideo,
+        startMs: Long,
+        endMs: Long,
+        onFinished: () -> Unit = {}
+    ) {
+        if (_isProcessingClip.value) return
+        viewModelScope.launch {
+            _isProcessingClip.value = true
+            val result = ClipStudioProcessor.trimVideoLossless(
+                context = appContext,
+                sourceUri = video.uri,
+                sourceDisplayName = video.displayName,
+                startMs = startMs,
+                endMs = endMs
+            )
+            _isProcessingClip.value = false
+            result.onSuccess {
+                refreshRecordings()
+                refreshHardwareProfile()
+                _snackbarMessages.tryEmit(UiNotification("Trimmed clip saved to Movies/OpticRec"))
+                onFinished()
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(UiNotification(err.localizedMessage ?: "Trim failed"))
+            }
+        }
+    }
+
+    fun extractAudioLossless(video: RecordedVideo) {
+        if (_isProcessingClip.value) return
+        viewModelScope.launch {
+            _isProcessingClip.value = true
+            val result = ClipStudioProcessor.extractAudioLossless(
+                context = appContext,
+                sourceUri = video.uri,
+                sourceDisplayName = video.displayName
+            )
+            _isProcessingClip.value = false
+            result.onSuccess {
+                refreshRecordings()
+                _snackbarMessages.tryEmit(UiNotification("Extracted M4A saved to Music/OpticRec"))
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(UiNotification(err.localizedMessage ?: "Audio extraction failed"))
+            }
+        }
+    }
+
     fun deleteRecording(video: RecordedVideo) {
         viewModelScope.launch {
             if (recordingsRepo.deleteRecording(video)) {
@@ -276,6 +381,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 _snackbarMessages.tryEmit(UiNotification("Unable to delete recording"))
             }
+        }
+    }
+
+    fun deleteRecordingsBatch(videos: List<RecordedVideo>) {
+        if (videos.isEmpty()) return
+        viewModelScope.launch {
+            val count = recordingsRepo.deleteRecordingsBatch(videos)
+            refreshHardwareProfile()
+            refreshRecordings()
+            _snackbarMessages.tryEmit(
+                UiNotification(
+                    if (count == 1) "Deleted 1 recording" else "Deleted $count recordings"
+                )
+            )
         }
     }
 

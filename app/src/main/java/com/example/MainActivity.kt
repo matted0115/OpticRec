@@ -69,17 +69,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.AudioSourceOption
 import com.example.model.CaptureMode
 import com.example.model.RecordedVideo
+import com.example.model.RecordingState
 import com.example.service.QuickRecordTileService
 import com.example.ui.CaptureScreen
+import com.example.ui.ClipTrimmerSheet
 import com.example.ui.HardwareSpecsSheet
 import com.example.ui.LibraryScreen
 import com.example.ui.MainViewModel
 import com.example.ui.VideoPlayerDialog
-import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OpticalWhite
-import com.example.ui.theme.OpticalWhiteContainer
 import com.example.ui.theme.OpticRecTheme
-import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.OpticRecThemeTokens
 
 private enum class AppTab {
     CAPTURE, LIBRARY
@@ -148,10 +147,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Opens OpticRec's App Info screen (Battery -> Unrestricted on Samsung One UI 7 / Android 15)
-     * with clean fallback to the system Battery Optimization list, using zero restricted permissions.
-     */
     private fun openBatteryUnrestrictedSettings() {
         val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", packageName, null)
@@ -177,6 +172,7 @@ private fun OpticRecApp(
     onMinimizeApp: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
+    val palette = OpticRecThemeTokens.palette
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
 
@@ -186,10 +182,12 @@ private fun OpticRecApp(
     val recordingState by viewModel.recordingState.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
     val isLoadingRecordings by viewModel.isLoadingRecordings.collectAsStateWithLifecycle()
+    val isProcessingClip by viewModel.isProcessingClip.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.CAPTURE) }
     var showHardwareSheet by remember { mutableStateOf(false) }
     var playingVideo by remember { mutableStateOf<RecordedVideo?>(null) }
+    var trimmingVideo by remember { mutableStateOf<RecordedVideo?>(null) }
     var isAwaitingConsent by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -203,7 +201,7 @@ private fun OpticRecApp(
             val result = snackbarHostState.showSnackbar(
                 message = notification.message,
                 actionLabel = if (notification.showLibraryAction) "View" else null,
-                duration = if (notification.showLibraryAction) SnackbarDuration.Short else SnackbarDuration.Short
+                duration = SnackbarDuration.Short
             )
             if (result == SnackbarResult.ActionPerformed && notification.showLibraryAction) {
                 currentTab = AppTab.LIBRARY
@@ -247,7 +245,6 @@ private fun OpticRecApp(
             launchProjectionPrompt()
         } else {
             isAwaitingConsent = false
-            // Mic-only Audio capture needs no MediaProjection screen-capture dialog
             viewModel.startRecordingWithProjection(
                 resultCode = Activity.RESULT_OK,
                 data = null,
@@ -286,6 +283,7 @@ private fun OpticRecApp(
 
     fun requestPermissionsAndStartCapture() {
         if (isAwaitingConsent) return
+        if (recordingState !is RecordingState.Idle && recordingState !is RecordingState.Error) return
         val effectiveAudio = settings.effectiveAudioSource
         val needed = mutableListOf<String>()
         if (effectiveAudio.requiresAudioPermission &&
@@ -306,7 +304,11 @@ private fun OpticRecApp(
 
         if (needed.isNotEmpty()) {
             isAwaitingConsent = true
-            permissionLauncher.launch(needed.toTypedArray())
+            runCatching {
+                permissionLauncher.launch(needed.toTypedArray())
+            }.onFailure {
+                isAwaitingConsent = false
+            }
         } else {
             startCaptureAfterPermissions()
         }
@@ -316,7 +318,9 @@ private fun OpticRecApp(
         if (quickStartRequested) {
             onConsumeQuickStart()
             currentTab = AppTab.CAPTURE
-            requestPermissionsAndStartCapture()
+            if (recordingState is RecordingState.Idle || recordingState is RecordingState.Error) {
+                requestPermissionsAndStartCapture()
+            }
         }
     }
 
@@ -329,15 +333,15 @@ private fun OpticRecApp(
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            containerColor = AmoledBlack,
+            containerColor = palette.amoledBlack,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useNavRail) {
                     Column {
-                        HorizontalDivider(color = OutlineSubtle)
+                        HorizontalDivider(color = palette.outlineSubtle)
                         NavigationBar(
-                            containerColor = AmoledBlack,
+                            containerColor = palette.amoledBlack,
                             windowInsets = WindowInsets.navigationBars,
                             tonalElevation = 0.dp
                         ) {
@@ -356,9 +360,9 @@ private fun OpticRecApp(
                                 },
                                 label = { Text(stringResource(R.string.nav_capture)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = OpticalWhite,
-                                    selectedTextColor = OpticalWhite,
-                                    indicatorColor = OpticalWhiteContainer,
+                                    selectedIconColor = palette.opticalWhite,
+                                    selectedTextColor = palette.opticalWhite,
+                                    indicatorColor = palette.opticalWhiteContainer,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
@@ -375,8 +379,8 @@ private fun OpticRecApp(
                                         badge = {
                                             if (recordings.isNotEmpty()) {
                                                 Badge(
-                                                    containerColor = OpticalWhite,
-                                                    contentColor = AmoledBlack
+                                                    containerColor = palette.opticalWhite,
+                                                    contentColor = palette.amoledBlack
                                                 ) {
                                                     Text(text = recordings.size.coerceAtMost(99).toString())
                                                 }
@@ -395,9 +399,9 @@ private fun OpticRecApp(
                                 },
                                 label = { Text(stringResource(R.string.nav_library)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = OpticalWhite,
-                                    selectedTextColor = OpticalWhite,
-                                    indicatorColor = OpticalWhiteContainer,
+                                    selectedIconColor = palette.opticalWhite,
+                                    selectedTextColor = palette.opticalWhite,
+                                    indicatorColor = palette.opticalWhiteContainer,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
@@ -415,7 +419,7 @@ private fun OpticRecApp(
             ) {
                 if (useNavRail) {
                     NavigationRail(
-                        containerColor = AmoledBlack,
+                        containerColor = palette.amoledBlack,
                         modifier = Modifier.statusBarsPadding()
                     ) {
                         NavigationRailItem(
@@ -433,9 +437,9 @@ private fun OpticRecApp(
                             },
                             label = { Text(stringResource(R.string.nav_capture)) },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = OpticalWhite,
-                                selectedTextColor = OpticalWhite,
-                                indicatorColor = OpticalWhiteContainer
+                                selectedIconColor = palette.opticalWhite,
+                                selectedTextColor = palette.opticalWhite,
+                                indicatorColor = palette.opticalWhiteContainer
                             ),
                             modifier = Modifier.testTag("nav_rail_capture")
                         )
@@ -457,9 +461,9 @@ private fun OpticRecApp(
                             },
                             label = { Text(stringResource(R.string.nav_library)) },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = OpticalWhite,
-                                selectedTextColor = OpticalWhite,
-                                indicatorColor = OpticalWhiteContainer
+                                selectedIconColor = palette.opticalWhite,
+                                selectedTextColor = palette.opticalWhite,
+                                indicatorColor = palette.opticalWhiteContainer
                             ),
                             modifier = Modifier.testTag("nav_rail_library")
                         )
@@ -479,13 +483,19 @@ private fun OpticRecApp(
                                 hardwareProfile = hardwareProfile,
                                 resolvedConfig = resolvedConfig,
                                 recordingState = recordingState,
+                                onApplyPreset = viewModel::applyStudioPreset,
                                 onSelectCaptureMode = viewModel::setCaptureMode,
                                 onSelectResolution = viewModel::setResolution,
                                 onSelectOrientation = viewModel::setOrientation,
                                 onSelectAudioSource = viewModel::setAudioSource,
+                                onSelectAudioQuality = viewModel::setAudioQuality,
+                                onChangeInternalGain = viewModel::setInternalGain,
+                                onChangeMicGain = viewModel::setMicGain,
                                 onSelectFps = viewModel::setFpsOption,
                                 onSelectCodec = viewModel::setCodecPreference,
                                 onSelectQuality = viewModel::setBitrateQuality,
+                                onSelectFramePacing = viewModel::setFramePacingMode,
+                                onToggleGpuSharpness = viewModel::setGpuSharpnessBoost,
                                 onSelectCountdown = viewModel::setCountdown,
                                 onToggleAutoMinimize = viewModel::setAutoMinimize,
                                 onStartCaptureClick = { requestPermissionsAndStartCapture() },
@@ -503,15 +513,20 @@ private fun OpticRecApp(
                             LibraryScreen(
                                 recordings = recordings,
                                 isLoading = isLoadingRecordings,
+                                isProcessingClip = isProcessingClip,
                                 loadThumbnail = { uri -> viewModel.loadThumbnail(uri) },
+                                loadAudioWaveform = { clip, bars -> viewModel.loadAudioWaveform(clip, bars) },
                                 onRefresh = viewModel::refreshRecordings,
                                 onPlayVideo = { playingVideo = it },
                                 onShareVideo = { video ->
                                     val intent = viewModel.recordingsRepo.createShareIntent(video)
                                     context.startActivity(Intent.createChooser(intent, "Share recording"))
                                 },
+                                onTrimVideo = { trimmingVideo = it },
+                                onExtractAudio = viewModel::extractAudioLossless,
                                 onRenameVideo = viewModel::renameRecording,
                                 onDeleteVideo = viewModel::deleteRecording,
+                                onDeleteBatch = viewModel::deleteRecordingsBatch,
                                 onNavigateToCapture = { currentTab = AppTab.CAPTURE },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -526,6 +541,7 @@ private fun OpticRecApp(
         HardwareSpecsSheet(
             profile = hardwareProfile,
             resolved = resolvedConfig,
+            settings = settings,
             onOpenBatterySettings = {
                 showHardwareSheet = false
                 onOpenBatterySettings()
@@ -537,17 +553,37 @@ private fun OpticRecApp(
     playingVideo?.let { video ->
         VideoPlayerDialog(
             video = video,
+            isProcessingClip = isProcessingClip,
+            loadAudioWaveform = { clip, bars -> viewModel.loadAudioWaveform(clip, bars) },
             onDismiss = { playingVideo = null },
             onShare = {
                 val intent = viewModel.recordingsRepo.createShareIntent(video)
                 context.startActivity(Intent.createChooser(intent, "Share recording"))
             },
+            onTrim = {
+                playingVideo = null
+                trimmingVideo = video
+            },
+            onExtractAudio = { viewModel.extractAudioLossless(video) },
             onOpenExternal = {
                 val intent = viewModel.recordingsRepo.createExternalPlayIntent(video)
                 runCatching { context.startActivity(intent) }.onFailure {
                     viewModel.emitMessage("No external player found")
                 }
             }
+        )
+    }
+
+    trimmingVideo?.let { video ->
+        ClipTrimmerSheet(
+            video = video,
+            isProcessing = isProcessingClip,
+            onConfirmTrim = { startMs, endMs ->
+                viewModel.trimVideoLossless(video, startMs, endMs) {
+                    trimmingVideo = null
+                }
+            },
+            onDismiss = { trimmingVideo = null }
         )
     }
 }

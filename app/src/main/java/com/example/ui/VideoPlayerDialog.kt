@@ -1,8 +1,11 @@
 package com.example.ui
 
+import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.widget.VideoView
+import android.media.PlaybackParams
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,11 +35,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
@@ -49,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,144 +81,146 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.model.RecordedVideo
-import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.OnOpticalWhite
-import com.example.ui.theme.OpticalWhite
-import com.example.ui.theme.OutlineHairline
-import com.example.ui.theme.OutlineHighlight
-import com.example.ui.theme.StudioEmerald
-import com.example.ui.theme.StudioEmeraldContainer
-import com.example.ui.theme.SurfaceCard
-import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.OpticRecThemeTokens
 import kotlinx.coroutines.delay
-import kotlin.math.abs
-import kotlin.math.sin
 
+private val SPEED_STEPS = listOf(0.5f, 1.0f, 1.5f, 2.0f)
+
+/**
+ * Hardware-accelerated TextureView + MediaPlayer Studio Player.
+ * Replaces legacy VideoView with silky variable-speed playback (0.5x–2.0x), Loop, Mute,
+ * Lossless Trim, 1-Tap M4A Audio Extraction, and real decoded audio waveforms.
+ */
 @Composable
 fun VideoPlayerDialog(
     video: RecordedVideo,
+    isProcessingClip: Boolean,
+    loadAudioWaveform: suspend (RecordedVideo, Int) -> List<Float>,
     onDismiss: () -> Unit,
     onShare: () -> Unit,
+    onTrim: () -> Unit,
+    onExtractAudio: () -> Unit,
     onOpenExternal: () -> Unit
 ) {
+    val palette = OpticRecThemeTokens.palette
     val context = LocalContext.current
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var audioPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var audioPrepared by remember { mutableStateOf(false) }
+
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var videoSurfaceRef by remember { mutableStateOf<Surface?>(null) }
+    var isPrepared by remember { mutableStateOf(false) }
 
     var isPlaying by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var isLooping by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+
     var currentPosMs by remember { mutableIntStateOf(0) }
     var durationMs by remember { mutableIntStateOf(video.durationMs.toInt().coerceAtLeast(1000)) }
+    var waveformPeaks by remember(video.uri) { mutableStateOf<List<Float>?>(null) }
 
-    // Manage dedicated MediaPlayer for Audio-Only (.m4a) clips
-    DisposableEffect(video.uri, video.isAudioOnly) {
+    LaunchedEffect(video.uri, video.isAudioOnly) {
         if (video.isAudioOnly) {
-            val mp = MediaPlayer()
-            audioPlayerRef = mp
-            runCatching {
-                mp.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                mp.setDataSource(context, video.uri)
-                mp.setOnPreparedListener { prepared ->
-                    audioPrepared = true
-                    if (prepared.duration > 0) durationMs = prepared.duration
-                    prepared.start()
-                    isPlaying = true
-                }
-                mp.setOnCompletionListener {
-                    isPlaying = false
-                    currentPosMs = durationMs
-                }
-                mp.prepareAsync()
-            }.onFailure {
-                isPlaying = false
-            }
-            onDispose {
-                audioPrepared = false
-                audioPlayerRef = null
-                runCatching { mp.stop() }
-                runCatching { mp.release() }
-            }
-        } else {
-            onDispose {
-                runCatching { videoViewRef?.stopPlayback() }
+            waveformPeaks = loadAudioWaveform(video, 48)
+        }
+    }
+
+    fun applyMediaControls(mp: MediaPlayer) {
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mp.setVolume(vol, vol) }
+        runCatching { mp.isLooping = isLooping }
+        runCatching {
+            val params = PlaybackParams().setSpeed(playbackSpeed).setPitch(1.0f)
+            mp.playbackParams = params
+            if (!isPlaying && mp.isPlaying) {
+                mp.pause()
             }
         }
     }
 
-    LaunchedEffect(isPlaying, isScrubbing, videoViewRef, audioPlayerRef, audioPrepared) {
-        while (true) {
-            if (isPlaying && !isScrubbing) {
-                if (video.isAudioOnly) {
-                    val mp = audioPlayerRef
-                    if (mp != null && audioPrepared) {
-                        runCatching {
-                            currentPosMs = mp.currentPosition
-                            if (mp.duration > 0) durationMs = mp.duration
-                        }
-                    }
-                } else {
-                    val vv = videoViewRef
-                    if (vv != null) {
-                        runCatching {
-                            currentPosMs = vv.currentPosition
-                            if (vv.duration > 0) durationMs = vv.duration
-                        }
-                    }
+    DisposableEffect(video.uri) {
+        val mp = MediaPlayer()
+        mediaPlayerRef = mp
+        runCatching {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(
+                        if (video.isAudioOnly) AudioAttributes.CONTENT_TYPE_MUSIC
+                        else AudioAttributes.CONTENT_TYPE_MOVIE
+                    )
+                    .build()
+            )
+            mp.setDataSource(context, video.uri)
+            mp.setOnPreparedListener { prepared ->
+                isPrepared = true
+                if (prepared.duration > 0) durationMs = prepared.duration
+                videoSurfaceRef?.let { s -> runCatching { prepared.setSurface(s) } }
+                prepared.isLooping = isLooping
+                val vol = if (isMuted) 0f else 1f
+                prepared.setVolume(vol, vol)
+                prepared.start()
+                isPlaying = true
+            }
+            mp.setOnCompletionListener {
+                if (!isLooping) {
+                    isPlaying = false
+                    currentPosMs = durationMs
                 }
             }
-            delay(140L)
+            mp.prepareAsync()
+        }.onFailure {
+            isPlaying = false
+        }
+
+        onDispose {
+            isPrepared = false
+            mediaPlayerRef = null
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+            runCatching { videoSurfaceRef?.release() }
+            videoSurfaceRef = null
+        }
+    }
+
+    LaunchedEffect(isPlaying, isScrubbing, mediaPlayerRef, isPrepared) {
+        while (true) {
+            val mp = mediaPlayerRef
+            if (isPlaying && !isScrubbing && mp != null && isPrepared) {
+                runCatching {
+                    currentPosMs = mp.currentPosition
+                    if (mp.duration > 0) durationMs = mp.duration
+                }
+            }
+            delay(80L)
         }
     }
 
     fun seekToPosition(posMs: Int) {
         val clamped = posMs.coerceIn(0, durationMs)
         currentPosMs = clamped
-        if (video.isAudioOnly) {
-            if (audioPrepared) runCatching { audioPlayerRef?.seekTo(clamped) }
-        } else {
-            videoViewRef?.seekTo(clamped)
-        }
+        val mp = mediaPlayerRef ?: return
+        if (!isPrepared) return
+        runCatching { mp.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST) }
+            .onFailure { runCatching { mp.seekTo(clamped) } }
     }
 
     fun togglePlayback() {
-        if (video.isAudioOnly) {
-            val mp = audioPlayerRef ?: return
-            if (!audioPrepared) return
-            if (isPlaying) {
-                runCatching { mp.pause() }
-                isPlaying = false
-            } else {
-                if (currentPosMs >= durationMs - 250) {
-                    runCatching { mp.seekTo(0) }
-                    currentPosMs = 0
-                }
-                runCatching { mp.start() }
-                isPlaying = true
-            }
+        val mp = mediaPlayerRef ?: return
+        if (!isPrepared) return
+        if (isPlaying) {
+            runCatching { mp.pause() }
+            isPlaying = false
         } else {
-            val vv = videoViewRef ?: return
-            if (isPlaying) {
-                vv.pause()
-                isPlaying = false
-            } else {
-                if (currentPosMs >= durationMs - 250) {
-                    vv.seekTo(0)
-                    currentPosMs = 0
-                }
-                vv.start()
-                isPlaying = true
+            if (currentPosMs >= durationMs - 250) {
+                seekToPosition(0)
             }
+            runCatching {
+                mp.start()
+                applyMediaControls(mp)
+            }
+            isPlaying = true
         }
-    }
-
-    fun seekRelative(deltaMs: Int) {
-        seekToPosition(currentPosMs + deltaMs)
     }
 
     val aspectRatio = remember(video.width, video.height) {
@@ -226,11 +238,12 @@ fun VideoPlayerDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(AmoledBlack)
+                .background(palette.amoledBlack)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
+            // Top Studio Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -248,30 +261,55 @@ fun VideoPlayerDialog(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 8.dp)
+                        .padding(horizontal = 6.dp)
                 ) {
                     Text(
-                        text = video.displayName
-                            .removeSuffix(".mp4")
-                            .removeSuffix(".MP4")
-                            .removeSuffix(".m4a")
-                            .removeSuffix(".M4A"),
+                        text = stripMediaExtension(video.displayName),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     val subtitle = if (video.isAudioOnly) {
-                        "M4A Stereo · 48 kHz · ${Formatters.formatFileSize(video.sizeBytes)}"
+                        val fmt = if (video.isLosslessWav) "WAV Lossless · 48 kHz" else "M4A Stereo · 48 kHz"
+                        "$fmt · ${Formatters.formatFileSize(video.sizeBytes)}"
                     } else {
-                        val fpsSuffix = if (video.fps > 0) " · ${video.fps} FPS" else ""
-                        "${video.width}×${video.height}$fpsSuffix · ${Formatters.formatFileSize(video.sizeBytes)}"
+                        val fpsPart = if (video.fps > 0) " · ${video.fps} FPS" else ""
+                        val codecPart = if (video.codecLabel.isNotBlank()) " · ${video.codecLabel}" else ""
+                        "${video.width}×${video.height}$fpsPart$codecPart · ${Formatters.formatFileSize(video.sizeBytes)}"
                     }
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (!video.isAudioOnly) {
+                    IconButton(
+                        onClick = onTrim,
+                        enabled = !isProcessingClip && video.durationMs >= 1000L,
+                        modifier = Modifier.testTag("player_trim_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCut,
+                            contentDescription = stringResource(R.string.action_trim),
+                            tint = palette.opticalCyan
+                        )
+                    }
+                    IconButton(
+                        onClick = onExtractAudio,
+                        enabled = !isProcessingClip,
+                        modifier = Modifier.testTag("player_extract_audio_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AudioFile,
+                            contentDescription = stringResource(R.string.action_extract_audio),
+                            tint = palette.studioEmerald
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onShare,
@@ -292,14 +330,15 @@ fun VideoPlayerDialog(
                         contentDescription = stringResource(
                             if (video.isAudioOnly) R.string.action_open_external_audio else R.string.action_open_external
                         ),
-                        tint = OpticalWhite
+                        tint = palette.opticalWhite
                     )
                 }
             }
 
             if (video.isAudioOnly) {
                 AudioStudioViewport(
-                    seed = video.id,
+                    video = video,
+                    peaks = waveformPeaks,
                     isPlaying = isPlaying,
                     progress = if (durationMs > 0) (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
                     onTogglePlayback = { togglePlayback() },
@@ -309,12 +348,11 @@ fun VideoPlayerDialog(
                         .padding(vertical = 18.dp)
                 )
             } else {
-                // Video Viewport (exact aspect-fit for both Portrait and Landscape captures)
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 1f
@@ -332,19 +370,27 @@ fun VideoPlayerDialog(
                     ) {
                         AndroidView(
                             factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    setVideoURI(video.uri)
-                                    setOnPreparedListener { mp ->
-                                        durationMs = mp.duration.coerceAtLeast(1000)
-                                        mp.isLooping = false
-                                        start()
-                                        isPlaying = true
+                                TextureView(ctx).apply {
+                                    isOpaque = false
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                            val surf = Surface(st)
+                                            videoSurfaceRef?.release()
+                                            videoSurfaceRef = surf
+                                            runCatching { mediaPlayerRef?.setSurface(surf) }
+                                        }
+
+                                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+
+                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                            runCatching { mediaPlayerRef?.setSurface(null) }
+                                            runCatching { videoSurfaceRef?.release() }
+                                            videoSurfaceRef = null
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                                     }
-                                    setOnCompletionListener {
-                                        isPlaying = false
-                                        currentPosMs = durationMs
-                                    }
-                                    videoViewRef = this
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -353,11 +399,11 @@ fun VideoPlayerDialog(
                 }
             }
 
-            // Precision Playback Scrubber & Transport Controls
+            // Precision Scrubber + Studio Transport Deck
             Surface(
                 shape = RoundedCornerShape(26.dp),
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, OutlineHairline),
+                color = palette.surfaceCard,
+                border = BorderStroke(1.dp, palette.outlineHairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -375,9 +421,9 @@ fun VideoPlayerDialog(
                         },
                         valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
                         colors = SliderDefaults.colors(
-                            thumbColor = OpticalWhite,
-                            activeTrackColor = OpticalWhite,
-                            inactiveTrackColor = OutlineHairline
+                            thumbColor = palette.opticalWhite,
+                            activeTrackColor = palette.opticalCyan,
+                            inactiveTrackColor = palette.outlineHairline
                         )
                     )
                     Row(
@@ -395,64 +441,134 @@ fun VideoPlayerDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { seekRelative(-5_000) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("player_rewind_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Replay5,
-                                contentDescription = stringResource(R.string.action_rewind),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.padding(horizontal = 10.dp))
-
+                        // Speed Cycle Pill (0.5x / 1.0x / 1.5x / 2.0x)
                         Surface(
-                            onClick = { togglePlayback() },
-                            shape = CircleShape,
-                            color = OpticalWhite,
+                            onClick = {
+                                val nextIdx = (SPEED_STEPS.indexOf(playbackSpeed) + 1) % SPEED_STEPS.size
+                                playbackSpeed = SPEED_STEPS[nextIdx]
+                                mediaPlayerRef?.let { mp -> if (isPrepared) applyMediaControls(mp) }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (playbackSpeed != 1.0f) palette.opticalCyanContainer else palette.surfacePitch,
+                            border = BorderStroke(
+                                1.dp,
+                                if (playbackSpeed != 1.0f) palette.opticalCyan.copy(alpha = 0.5f) else palette.outlineSubtle
+                            ),
                             modifier = Modifier
-                                .size(54.dp)
-                                .testTag("player_play_pause_button")
+                                .heightIn(min = 48.dp)
+                                .testTag("player_speed_button")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isPlaying) {
-                                        stringResource(R.string.action_pause)
-                                    } else {
-                                        stringResource(R.string.action_play)
-                                    },
-                                    tint = OnOpticalWhite,
-                                    modifier = Modifier.size(28.dp)
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${playbackSpeed}×",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (playbackSpeed != 1.0f) palette.opticalCyan else palette.opticalWhite
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.padding(horizontal = 10.dp))
-
-                        IconButton(
-                            onClick = { seekRelative(5_000) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("player_forward_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Forward5,
-                                contentDescription = stringResource(R.string.action_forward),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(26.dp)
-                            )
+                            IconButton(
+                                onClick = { seekToPosition(currentPosMs - 5_000) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("player_rewind_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay5,
+                                    contentDescription = stringResource(R.string.action_rewind),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+
+                            Surface(
+                                onClick = { togglePlayback() },
+                                shape = CircleShape,
+                                color = palette.opticalWhite,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .testTag("player_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = stringResource(
+                                            if (isPlaying) R.string.action_pause else R.string.action_play
+                                        ),
+                                        tint = palette.onOpticalWhite,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { seekToPosition(currentPosMs + 5_000) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("player_forward_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forward5,
+                                    contentDescription = stringResource(R.string.action_forward),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    isLooping = !isLooping
+                                    mediaPlayerRef?.let { mp -> if (isPrepared) mp.isLooping = isLooping }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("player_loop_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Repeat,
+                                    contentDescription = stringResource(R.string.action_loop_toggle),
+                                    tint = if (isLooping) palette.opticalCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    isMuted = !isMuted
+                                    mediaPlayerRef?.let { mp ->
+                                        if (isPrepared) {
+                                            val v = if (isMuted) 0f else 1f
+                                            runCatching { mp.setVolume(v, v) }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("player_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = stringResource(R.string.action_mute_toggle),
+                                    tint = if (isMuted) palette.studioAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -464,26 +580,32 @@ fun VideoPlayerDialog(
 
 @Composable
 private fun AudioStudioViewport(
-    seed: Long,
+    video: RecordedVideo,
+    peaks: List<Float>?,
     isPlaying: Boolean,
     progress: Float,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = OpticRecThemeTokens.palette
+    val accent = if (video.isLosslessWav) palette.opticalCyan else palette.studioEmerald
+    val container = if (video.isLosslessWav) palette.opticalCyanContainer else palette.studioEmeraldContainer
+    val formatBadge = if (video.isLosslessWav) {
+        "WAV Lossless PCM · 48 kHz 16-bit Stereo"
+    } else {
+        "M4A AAC-LC · 48 kHz Stereo Studio"
+    }
+
     Surface(
         shape = RoundedCornerShape(28.dp),
-        color = SurfaceCard,
-        border = BorderStroke(1.dp, OutlineHairline),
+        color = palette.surfaceCard,
+        border = BorderStroke(1.dp, palette.outlineHairline),
         modifier = modifier.clickable { onTogglePlayback() }
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(StudioEmerald.copy(alpha = 0.11f), Color.Transparent)
-                    )
-                )
+                .background(Brush.radialGradient(colors = listOf(accent.copy(alpha = 0.12f), Color.Transparent)))
                 .padding(horizontal = 24.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -494,19 +616,19 @@ private fun AudioStudioViewport(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isPlaying) {
-                        AudioPulseHalo()
+                        AudioPulseHalo(color = accent)
                     }
                     Surface(
                         shape = CircleShape,
-                        color = SurfaceElevated,
-                        border = BorderStroke(1.5.dp, if (isPlaying) StudioEmerald else OutlineHighlight),
+                        color = palette.surfaceElevated,
+                        border = BorderStroke(1.5.dp, if (isPlaying) accent else palette.outlineHighlight),
                         modifier = Modifier.size(104.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = null,
-                                tint = if (isPlaying) StudioEmerald else OpticalWhite,
+                                tint = if (isPlaying) accent else palette.opticalWhite,
                                 modifier = Modifier.size(46.dp)
                             )
                         }
@@ -515,34 +637,33 @@ private fun AudioStudioViewport(
 
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = StudioEmeraldContainer,
-                    border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.4f))
+                    color = container,
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "M4A AAC-LC · 48 kHz Stereo · 320 kbps",
+                        text = formatBadge,
                         style = MaterialTheme.typography.labelSmall,
-                        color = StudioEmerald,
+                        color = accent,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
 
-                // Studio Waveform Scrubber Visualizer
+                // Real hardware-decoded audio waveform visualizer
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
+                        .height(72.dp)
                 ) {
-                    val barCount = 44
-                    val gap = 3.5.dp.toPx()
+                    val barCount = peaks?.size ?: 48
+                    val gap = 3.dp.toPx()
                     val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2.5f)
-                    val base = (seed and 0xFFFFL).toDouble() * 0.17
                     val activeCutoff = (progress * barCount).toInt()
                     for (i in 0 until barCount) {
-                        val amp = abs(sin(base + i * 0.47) * 0.62 + sin(base * 0.7 + i * 1.13) * 0.38)
-                        val barH = (size.height * (0.18 + amp * 0.82)).toFloat()
+                        val amp = peaks?.getOrNull(i) ?: 0.18f
+                        val barH = (size.height * amp).coerceAtLeast(4.dp.toPx())
                         val topY = (size.height - barH) * 0.5f
                         drawRoundRect(
-                            color = if (i <= activeCutoff) StudioEmerald else OutlineHighlight,
+                            color = if (i <= activeCutoff) accent else palette.outlineHighlight,
                             topLeft = Offset(x = i * (barW + gap), y = topY),
                             size = Size(width = barW, height = barH),
                             cornerRadius = CornerRadius(barW / 2f, barW / 2f)
@@ -555,11 +676,11 @@ private fun AudioStudioViewport(
 }
 
 @Composable
-private fun AudioPulseHalo() {
+private fun AudioPulseHalo(color: Color) {
     val transition = rememberInfiniteTransition(label = "audio_halo")
     val alpha by transition.animateFloat(
         initialValue = 0.16f,
-        targetValue = 0.42f,
+        targetValue = 0.44f,
         animationSpec = infiniteRepeatable(
             animation = tween(900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -570,6 +691,6 @@ private fun AudioPulseHalo() {
         modifier = Modifier
             .size(134.dp)
             .clip(CircleShape)
-            .background(StudioEmerald.copy(alpha = alpha * 0.35f))
+            .background(color.copy(alpha = alpha * 0.35f))
     )
 }
